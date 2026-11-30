@@ -436,4 +436,148 @@ public sealed class Lab6FoundationTests(Lab6ApiFixture fixture)
             x.DateReturned == Lab6ApiFixture.D.AddDays(-2) &&
             x.Status == EquipmentBorrowing.Domain.BorrowingStatus.Returned);
     }
+
+    [Fact]
+    public async Task TC6_U09_SearchAndOrdering()
+    {
+        await fixture.ResetAsync();
+
+        int s1Id = fixture.StudentIds["ST-100"];
+        int s3Id = fixture.StudentIds["ST-300"];
+        int e1Id = fixture.EquipmentIds["EQ-001"];
+        int e3Id = fixture.EquipmentIds["EQ-003"];
+        int e4Id = fixture.EquipmentIds["EQ-004"];
+        int e5Id = fixture.EquipmentIds["EQ-005"];
+        int e1BorrowingId = fixture.BorrowingIds[$"{s1Id}:{e1Id}"];
+        int e3BorrowingId = fixture.BorrowingIds[$"{s1Id}:{e3Id}"];
+        int e4BorrowingId = fixture.BorrowingIds[$"{s3Id}:{e4Id}"];
+        int e5BorrowingId = fixture.BorrowingIds[$"{s3Id}:{e5Id}"];
+
+        async Task<BorrowingResponse[]> GetResultsAsync(string query)
+        {
+            var response = await fixture.Client.GetAsync($"/api/v1/borrowings{query}");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var results = await response.Content.ReadFromJsonAsync<BorrowingResponse[]>();
+            Assert.NotNull(results);
+            return results;
+        }
+
+        var adaSearch = await GetResultsAsync("?search=aDa");
+        Assert.Equal(new[] { e1BorrowingId, e3BorrowingId }, adaSearch.Select(x => x.Id).ToArray());
+        Assert.All(adaSearch, x => Assert.Equal(s1Id, x.StudentId));
+
+        var studentNumberSearch = await GetResultsAsync("?search=t-10");
+        Assert.Equal(new[] { e1BorrowingId, e3BorrowingId }, studentNumberSearch.Select(x => x.Id).ToArray());
+        Assert.All(studentNumberSearch, x => Assert.Equal("ST-100", x.StudentNumber));
+
+        var equipmentNameSearch = await GetResultsAsync("?search=oje");
+        var projectorBorrowing = Assert.Single(equipmentNameSearch);
+        Assert.Equal(e3BorrowingId, projectorBorrowing.Id);
+        Assert.Equal("Projector", projectorBorrowing.EquipmentName);
+
+        var noMatches = await GetResultsAsync("?search=no-such-equipment-or-student");
+        Assert.Empty(noMatches);
+
+        var allStatuses = await GetResultsAsync("?status=all");
+        Assert.Equal(new[] { e1BorrowingId, e3BorrowingId, e4BorrowingId, e5BorrowingId },
+            allStatuses.Select(x => x.Id).ToArray());
+
+        var active = await GetResultsAsync("?status=active");
+        Assert.Equal(new[] { e1BorrowingId, e4BorrowingId, e5BorrowingId }, active.Select(x => x.Id).ToArray());
+        Assert.All(active, x => Assert.Equal("Active", x.Status));
+
+        var returned = await GetResultsAsync("?status=returned");
+        Assert.Equal(new[] { e3BorrowingId }, returned.Select(x => x.Id).ToArray());
+        Assert.All(returned, x => Assert.Equal("Returned", x.Status));
+
+        var orderingRows = new[]
+        {
+            (Id: e1BorrowingId, Borrowed: Lab6ApiFixture.D.AddDays(-9), Due: Lab6ApiFixture.D.AddDays(-1)),
+            (Id: e3BorrowingId, Borrowed: Lab6ApiFixture.D.AddDays(-8), Due: Lab6ApiFixture.D.AddDays(2)),
+            (Id: e4BorrowingId, Borrowed: Lab6ApiFixture.D.AddDays(-7), Due: Lab6ApiFixture.D.AddDays(2)),
+            (Id: e5BorrowingId, Borrowed: Lab6ApiFixture.D.AddDays(-7), Due: Lab6ApiFixture.D.AddDays(2))
+        };
+
+        int[] ExpectedOrder(string sort, bool descending)
+        {
+            if (sort == "expectedReturnDate")
+            {
+                return (descending
+                        ? orderingRows.OrderByDescending(x => x.Due).ThenBy(x => x.Id)
+                        : orderingRows.OrderBy(x => x.Due).ThenBy(x => x.Id))
+                    .Select(x => x.Id)
+                    .ToArray();
+            }
+
+            return (descending
+                    ? orderingRows.OrderByDescending(x => x.Borrowed).ThenBy(x => x.Id)
+                    : orderingRows.OrderBy(x => x.Borrowed).ThenBy(x => x.Id))
+                .Select(x => x.Id)
+                .ToArray();
+        }
+
+        foreach (var sortCase in new[]
+        {
+            (Sort: "borrowedDate", Direction: "asc", Descending: false),
+            (Sort: "borrowedDate", Direction: "desc", Descending: true),
+            (Sort: "expectedReturnDate", Direction: "asc", Descending: false),
+            (Sort: "expectedReturnDate", Direction: "desc", Descending: true)
+        })
+        {
+            var sorted = await GetResultsAsync(
+                $"?sort={sortCase.Sort}&direction={sortCase.Direction}");
+            Assert.Equal(
+                ExpectedOrder(sortCase.Sort, sortCase.Descending),
+                sorted.Select(x => x.Id).ToArray());
+        }
+
+        var combined = await GetResultsAsync(
+            "?search=ADA&status=returned&sort=expectedReturnDate&direction=desc");
+        var combinedRecord = Assert.Single(combined);
+        Assert.Equal(e3BorrowingId, combinedRecord.Id);
+        Assert.Equal(s1Id, combinedRecord.StudentId);
+        Assert.Equal(e3Id, combinedRecord.EquipmentId);
+        Assert.Equal("Returned", combinedRecord.Status);
+
+        // A clean request after filtering represents clearing/resetting the search criteria.
+        var reset = await GetResultsAsync(string.Empty);
+        Assert.Equal(new[] { e1BorrowingId, e3BorrowingId, e4BorrowingId, e5BorrowingId },
+            reset.Select(x => x.Id).ToArray());
+
+        await using var freshDb = await fixture.ContextFactory.CreateDbContextAsync();
+        var persisted = await freshDb.Borrowings.AsNoTracking()
+            .OrderBy(x => x.Id)
+            .Select(x => new
+            {
+                x.Id,
+                x.StudentId,
+                x.EquipmentId,
+                x.DateBorrowed,
+                x.ExpectedReturnDate,
+                x.DateReturned,
+                x.Status
+            })
+            .ToListAsync();
+        Assert.Equal(4, persisted.Count);
+        Assert.Equal(
+            new[]
+            {
+                (Id: e1BorrowingId, StudentId: s1Id, EquipmentId: e1Id,
+                    Borrowed: Lab6ApiFixture.D.AddDays(-9), Due: Lab6ApiFixture.D.AddDays(-1),
+                    Returned: (DateOnly?)null, Status: EquipmentBorrowing.Domain.BorrowingStatus.Active),
+                (Id: e3BorrowingId, StudentId: s1Id, EquipmentId: e3Id,
+                    Borrowed: Lab6ApiFixture.D.AddDays(-8), Due: Lab6ApiFixture.D.AddDays(2),
+                    Returned: (DateOnly?)Lab6ApiFixture.D.AddDays(-2), Status: EquipmentBorrowing.Domain.BorrowingStatus.Returned),
+                (Id: e4BorrowingId, StudentId: s3Id, EquipmentId: e4Id,
+                    Borrowed: Lab6ApiFixture.D.AddDays(-7), Due: Lab6ApiFixture.D.AddDays(2),
+                    Returned: (DateOnly?)null, Status: EquipmentBorrowing.Domain.BorrowingStatus.Active),
+                (Id: e5BorrowingId, StudentId: s3Id, EquipmentId: e5Id,
+                    Borrowed: Lab6ApiFixture.D.AddDays(-7), Due: Lab6ApiFixture.D.AddDays(2),
+                    Returned: (DateOnly?)null, Status: EquipmentBorrowing.Domain.BorrowingStatus.Active)
+            }.OrderBy(x => x.Id).ToArray(),
+            persisted.Select(x =>
+                (Id: x.Id, StudentId: x.StudentId, EquipmentId: x.EquipmentId,
+                    Borrowed: x.DateBorrowed, Due: x.ExpectedReturnDate,
+                    Returned: x.DateReturned, Status: x.Status)).ToArray());
+    }
 }
