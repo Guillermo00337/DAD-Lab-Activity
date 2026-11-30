@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using EquipmentBorrowing.Api.Contracts;
+using EquipmentBorrowing.Desktop.Services;
 using EquipmentBorrowing.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Xunit;
@@ -1643,5 +1644,186 @@ public sealed class Lab6FoundationTests(Lab6ApiFixture fixture)
         Assert.Equal(Lab6ApiFixture.D.AddDays(2), returnedE3.ExpectedReturnDate);
         Assert.Equal(Lab6ApiFixture.D.AddDays(-2), returnedE3.DateReturned);
         Assert.Equal(EquipmentBorrowing.Domain.BorrowingStatus.Returned, returnedE3.Status);
+    }
+
+    [Fact]
+    public async Task TC6_E07_TransportAndUncertainOutcome()
+    {
+        await fixture.ResetAsync();
+
+        // E07a: simulate an unreachable API with no HTTP response and prove there is no retry.
+        using (var unreachableHandler = new UnreachableApiHandler())
+        using (var unreachableHttp = new HttpClient(unreachableHandler)
+        {
+            BaseAddress = new Uri("http://equipment-borrowing.test/")
+        })
+        {
+            var unreachableClient = new BorrowingApiClient(unreachableHttp);
+            var transportFailure = await Assert.ThrowsAsync<HttpRequestException>(() =>
+                unreachableClient.BorrowMultipleAsync(
+                    fixture.StudentIds["ST-400"],
+                    new[] { fixture.EquipmentIds["EQ-002"], fixture.EquipmentIds["EQ-006"] },
+                    Lab6ApiFixture.D.AddDays(2)));
+
+            Assert.Null(transportFailure.StatusCode);
+            Assert.Contains("unknown", transportFailure.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("no HTTP response", transportFailure.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(1, unreachableHandler.RequestCount);
+        }
+
+        // E07b: a reachable API fault returns a safe HTTP 500 to the desktop API client.
+        await fixture.ResetAsync();
+        int s4Id = fixture.StudentIds["ST-400"];
+        int e2Id = fixture.EquipmentIds["EQ-002"];
+        int e6Id = fixture.EquipmentIds["EQ-006"];
+        var previousInjection = Environment.GetEnvironmentVariable(
+            "EQUIPMENT_BORROWING_TEST_THROW_AFTER_FIRST_INSERT");
+        try
+        {
+            Environment.SetEnvironmentVariable(
+                "EQUIPMENT_BORROWING_TEST_THROW_AFTER_FIRST_INSERT",
+                "true");
+            var serverFailure = await Assert.ThrowsAsync<HttpRequestException>(() =>
+                new BorrowingApiClient(fixture.Client).BorrowMultipleAsync(
+                    s4Id,
+                    new[] { e2Id, e6Id },
+                    Lab6ApiFixture.D.AddDays(2)));
+
+            Assert.Equal(HttpStatusCode.InternalServerError, serverFailure.StatusCode);
+            Assert.Equal("An unexpected server error occurred.", serverFailure.Message);
+            Assert.DoesNotContain("Exception", serverFailure.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("StackTrace", serverFailure.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(
+                "EQUIPMENT_BORROWING_TEST_THROW_AFTER_FIRST_INSERT",
+                previousInjection);
+        }
+
+        await using (var afterServerFault = await fixture.ContextFactory.CreateDbContextAsync())
+        {
+            Assert.Equal(4, await afterServerFault.Borrowings.CountAsync());
+            Assert.True((await afterServerFault.Equipment.AsNoTracking()
+                .SingleAsync(x => x.Id == e2Id)).IsAvailable);
+            Assert.True((await afterServerFault.Equipment.AsNoTracking()
+                .SingleAsync(x => x.Id == e6Id)).IsAvailable);
+        }
+
+        // E07c: forward to the real API, then drop its successful response to simulate
+        // losing the commit acknowledgement after PostgreSQL has committed the request.
+        await fixture.ResetAsync();
+        s4Id = fixture.StudentIds["ST-400"];
+        e2Id = fixture.EquipmentIds["EQ-002"];
+        e6Id = fixture.EquipmentIds["EQ-006"];
+        using (var droppedAckHandler = new LostCheckoutAcknowledgementHandler(fixture.Client))
+        using (var desktopHttp = new HttpClient(droppedAckHandler)
+        {
+            BaseAddress = fixture.Client.BaseAddress
+        })
+        {
+            var desktopClient = new BorrowingApiClient(desktopHttp);
+            var unknownOutcome = await Assert.ThrowsAsync<HttpRequestException>(() =>
+                desktopClient.BorrowAsync(s4Id, e2Id, Lab6ApiFixture.D.AddDays(2)));
+
+            Assert.Equal(1, droppedAckHandler.RequestCount);
+            Assert.Equal(HttpMethod.Post, droppedAckHandler.ForwardedMethod);
+            Assert.Equal("/api/v1/borrowings", droppedAckHandler.ForwardedPath);
+            using var forwardedBody = System.Text.Json.JsonDocument.Parse(
+                droppedAckHandler.ForwardedContent!);
+            Assert.Equal(s4Id, forwardedBody.RootElement.GetProperty("studentId").GetInt32());
+            Assert.Equal(e2Id, forwardedBody.RootElement.GetProperty("equipmentId").GetInt32());
+            Assert.Equal(Lab6ApiFixture.D.AddDays(2).ToString("yyyy-MM-dd"),
+                forwardedBody.RootElement.GetProperty("expectedReturnDate").GetString());
+            Assert.Equal(HttpStatusCode.Created, droppedAckHandler.ApiResponseStatusCode);
+            Assert.True(droppedAckHandler.ResponseDiscarded);
+            Assert.Null(unknownOutcome.StatusCode);
+            Assert.Contains("unknown", unknownOutcome.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("no HTTP response", unknownOutcome.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("refresh", unknownOutcome.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("before deciding whether to retry", unknownOutcome.Message,
+                StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Inspect the outcome independently before any further client operation.
+        await using var afterLostAcknowledgement = await fixture.ContextFactory.CreateDbContextAsync();
+        Assert.Equal(5, await afterLostAcknowledgement.Borrowings.CountAsync());
+        var committedS4E2 = await afterLostAcknowledgement.Borrowings.AsNoTracking()
+            .Where(x => x.StudentId == s4Id && x.EquipmentId == e2Id)
+            .ToListAsync();
+        var committedBorrowing = Assert.Single(committedS4E2);
+        Assert.True(committedBorrowing.Id > 0);
+        Assert.Equal(Lab6ApiFixture.D, committedBorrowing.DateBorrowed);
+        Assert.Equal(Lab6ApiFixture.D.AddDays(2), committedBorrowing.ExpectedReturnDate);
+        Assert.Null(committedBorrowing.DateReturned);
+        Assert.Equal(EquipmentBorrowing.Domain.BorrowingStatus.Active, committedBorrowing.Status);
+        Assert.Empty(await afterLostAcknowledgement.Borrowings.AsNoTracking()
+            .Where(x => x.StudentId == s4Id && x.EquipmentId == e6Id)
+            .ToListAsync());
+        Assert.False((await afterLostAcknowledgement.Equipment.AsNoTracking()
+            .SingleAsync(x => x.Id == e2Id)).IsAvailable);
+        Assert.True((await afterLostAcknowledgement.Equipment.AsNoTracking()
+            .SingleAsync(x => x.Id == e6Id)).IsAvailable);
+    }
+
+    private sealed class UnreachableApiHandler : HttpMessageHandler
+    {
+        public int RequestCount { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            RequestCount++;
+            throw new HttpRequestException("Connection refused; no API response was received.");
+        }
+    }
+
+    private sealed class LostCheckoutAcknowledgementHandler(HttpClient apiClient) : HttpMessageHandler
+    {
+        public int RequestCount { get; private set; }
+        public HttpMethod? ForwardedMethod { get; private set; }
+        public string? ForwardedPath { get; private set; }
+        public string? ForwardedContent { get; private set; }
+        public HttpStatusCode? ApiResponseStatusCode { get; private set; }
+        public bool ResponseDiscarded { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            RequestCount++;
+            using var forwardedRequest = new HttpRequestMessage(request.Method, request.RequestUri);
+            foreach (var header in request.Headers)
+                forwardedRequest.Headers.TryAddWithoutValidation(header.Key, header.Value);
+
+            if (request.Content is not null)
+            {
+                var content = new ByteArrayContent(
+                    await request.Content.ReadAsByteArrayAsync(cancellationToken));
+                ForwardedContent = await request.Content.ReadAsStringAsync(cancellationToken);
+                foreach (var header in request.Content.Headers)
+                    content.Headers.TryAddWithoutValidation(header.Key, header.Value);
+                forwardedRequest.Content = content;
+            }
+
+            ForwardedMethod = forwardedRequest.Method;
+            ForwardedPath = forwardedRequest.RequestUri?.AbsolutePath;
+            var response = await apiClient.SendAsync(forwardedRequest, cancellationToken);
+            try
+            {
+                // Keep the server's real response status for the test, then discard
+                // the response before it can reach the borrowing client.
+                ApiResponseStatusCode = response.StatusCode;
+                ResponseDiscarded = true;
+            }
+            finally
+            {
+                response.Dispose();
+            }
+
+            throw new HttpRequestException(
+                "The connection dropped before the checkout acknowledgement reached the client.");
+        }
     }
 }
