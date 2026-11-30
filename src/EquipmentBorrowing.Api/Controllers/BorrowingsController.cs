@@ -11,15 +11,18 @@ public sealed class BorrowingsController : ControllerBase
     private readonly BorrowEquipmentService _borrowings;
     private readonly ReturnEquipmentService _returns;
     private readonly BorrowingQueryService _queries;
+    private readonly TimeProvider _timeProvider;
 
     public BorrowingsController(
         BorrowEquipmentService borrowings,
         ReturnEquipmentService returns,
-        BorrowingQueryService queries)
+        BorrowingQueryService queries,
+        TimeProvider timeProvider)
     {
         _borrowings = borrowings;
         _returns = returns;
         _queries = queries;
+        _timeProvider = timeProvider;
     }
 
     // API-10: create one borrowing
@@ -40,7 +43,7 @@ public sealed class BorrowingsController : ControllerBase
             return BadRequest(new ApiError("validation_error", "Student, equipment, and expected return date are required."));
         }
 
-        var today = DateOnly.FromDateTime(DateTime.Today);
+        var today = DateOnly.FromDateTime(_timeProvider.GetLocalNow().DateTime);
         if (request.ExpectedReturnDate <= today)
         {
             return BadRequest(new ApiError("validation_error", "Expected return date must be later than today."));
@@ -88,7 +91,7 @@ public sealed class BorrowingsController : ControllerBase
             return BadRequest(new ApiError("validation_error", "Select at least two distinct equipment items."));
         }
 
-        var today = DateOnly.FromDateTime(DateTime.Today);
+        var today = DateOnly.FromDateTime(_timeProvider.GetLocalNow().DateTime);
         if (request.ExpectedReturnDate <= today)
         {
             return BadRequest(new ApiError("validation_error", "Expected return date must be later than today."));
@@ -133,7 +136,9 @@ public sealed class BorrowingsController : ControllerBase
             return NotFound(new ApiError("not_found", "Borrowing was not found."));
 
         var result = await _returns.ReturnAsync(
-            new ReturnEquipmentRequest(id, DateOnly.FromDateTime(DateTime.Today)),
+            new ReturnEquipmentRequest(
+                id,
+                DateOnly.FromDateTime(_timeProvider.GetLocalNow().DateTime)),
             cancellationToken);
 
         if (!result.Succeeded)
