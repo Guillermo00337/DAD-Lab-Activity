@@ -580,4 +580,50 @@ public sealed class Lab6FoundationTests(Lab6ApiFixture fixture)
                     Borrowed: x.DateBorrowed, Due: x.ExpectedReturnDate,
                     Returned: x.DateReturned, Status: x.Status)).ToArray());
     }
+
+    [Fact]
+    public async Task TC6_U12_RegisterStudent()
+    {
+        await fixture.ResetAsync();
+
+        const string studentNumber = "ST-500";
+        const string fullName = "Eli Navarro";
+        const string contact = "eli.navarro@example.edu";
+
+        var createResponse = await fixture.Client.PostAsJsonAsync(
+            "/api/v1/students",
+            new CreateStudentRequest
+            {
+                StudentNumber = studentNumber,
+                FullName = fullName,
+                Contact = contact
+            });
+
+        Assert.Equal(HttpStatusCode.Created, createResponse.StatusCode);
+        Assert.NotNull(createResponse.Headers.Location);
+        var created = await createResponse.Content.ReadFromJsonAsync<StudentResponse>();
+        Assert.NotNull(created);
+        Assert.True(created.Id > 0);
+        Assert.Equal(studentNumber, created.StudentNumber);
+        Assert.Equal(fullName, created.FullName);
+        Assert.Equal(contact, created.Contact);
+        Assert.True(created.IsEligible);
+
+        var locationResponse = await fixture.Client.GetAsync(createResponse.Headers.Location);
+        Assert.Equal(HttpStatusCode.OK, locationResponse.StatusCode);
+        var fromLocation = await locationResponse.Content.ReadFromJsonAsync<StudentResponse>();
+        Assert.Equal(created, fromLocation);
+
+        await using var freshDb = await fixture.ContextFactory.CreateDbContextAsync();
+        Assert.Equal(5, await freshDb.Students.CountAsync());
+        var persistedMatches = await freshDb.Students.AsNoTracking()
+            .Where(x => x.StudentNumber == studentNumber)
+            .ToListAsync();
+        var persisted = Assert.Single(persistedMatches);
+        Assert.Equal(created.Id, persisted.Id);
+        Assert.Equal(studentNumber, persisted.StudentNumber);
+        Assert.Equal(fullName, persisted.FullName);
+        Assert.Equal(contact, persisted.ContactInformation);
+        Assert.True(persisted.IsAllowedToBorrow);
+    }
 }
