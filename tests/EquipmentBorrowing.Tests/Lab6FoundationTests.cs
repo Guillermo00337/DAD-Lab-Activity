@@ -626,4 +626,95 @@ public sealed class Lab6FoundationTests(Lab6ApiFixture fixture)
         Assert.Equal(contact, persisted.ContactInformation);
         Assert.True(persisted.IsAllowedToBorrow);
     }
+
+    [Fact]
+    public async Task TC6_U13_UpdateStudent()
+    {
+        await fixture.ResetAsync();
+
+        int studentId = fixture.StudentIds["ST-100"];
+        int e1Id = fixture.EquipmentIds["EQ-001"];
+        int e3Id = fixture.EquipmentIds["EQ-003"];
+        int e1BorrowingId = fixture.BorrowingIds[$"{studentId}:{e1Id}"];
+        int e3BorrowingId = fixture.BorrowingIds[$"{studentId}:{e3Id}"];
+
+        var matchingSearchResponse = await fixture.Client.GetAsync(
+            "/api/v1/students?search=ST-100");
+        Assert.Equal(HttpStatusCode.OK, matchingSearchResponse.StatusCode);
+        var matchingStudents = await matchingSearchResponse.Content.ReadFromJsonAsync<StudentResponse[]>();
+        Assert.NotNull(matchingStudents);
+        var matchingStudent = Assert.Single(matchingStudents);
+        Assert.Equal(studentId, matchingStudent.Id);
+        Assert.Equal("ST-100", matchingStudent.StudentNumber);
+
+        var noMatchResponse = await fixture.Client.GetAsync(
+            "/api/v1/students?search=no-such-student");
+        Assert.Equal(HttpStatusCode.OK, noMatchResponse.StatusCode);
+        var noMatches = await noMatchResponse.Content.ReadFromJsonAsync<StudentResponse[]>();
+        Assert.NotNull(noMatches);
+        Assert.Empty(noMatches);
+
+        var getStudentResponse = await fixture.Client.GetAsync($"/api/v1/students/{studentId}");
+        Assert.Equal(HttpStatusCode.OK, getStudentResponse.StatusCode);
+        var originalStudent = await getStudentResponse.Content.ReadFromJsonAsync<StudentResponse>();
+        Assert.NotNull(originalStudent);
+        Assert.Equal(studentId, originalStudent.Id);
+        Assert.Equal("Ada", originalStudent.FullName);
+
+        const string updatedName = "Ada Reyes";
+        const string updatedContact = "ada.reyes.updated@example.edu";
+        var updateResponse = await fixture.Client.PutAsJsonAsync(
+            $"/api/v1/students/{studentId}",
+            new UpdateStudentRequest
+            {
+                StudentNumber = "ST-100",
+                FullName = updatedName,
+                Contact = updatedContact
+            });
+        Assert.Equal(HttpStatusCode.OK, updateResponse.StatusCode);
+        var updatedStudent = await updateResponse.Content.ReadFromJsonAsync<StudentResponse>();
+        Assert.NotNull(updatedStudent);
+        Assert.Equal(studentId, updatedStudent.Id);
+        Assert.Equal("ST-100", updatedStudent.StudentNumber);
+        Assert.Equal(updatedName, updatedStudent.FullName);
+        Assert.Equal(updatedContact, updatedStudent.Contact);
+        Assert.True(updatedStudent.IsEligible);
+
+        var historyResponse = await fixture.Client.GetAsync(
+            $"/api/v1/students/{studentId}/borrowings");
+        Assert.Equal(HttpStatusCode.OK, historyResponse.StatusCode);
+        var history = await historyResponse.Content.ReadFromJsonAsync<BorrowingResponse[]>();
+        Assert.NotNull(history);
+        Assert.Equal(
+            new[]
+            {
+                (e3BorrowingId, studentId, e3Id, Lab6ApiFixture.D.AddDays(-8), Lab6ApiFixture.D.AddDays(2), (DateOnly?)Lab6ApiFixture.D.AddDays(-2), "Returned"),
+                (e1BorrowingId, studentId, e1Id, Lab6ApiFixture.D.AddDays(-9), Lab6ApiFixture.D.AddDays(-1), (DateOnly?)null, "Active")
+            },
+            history.Select(x =>
+                (x.Id, x.StudentId, x.EquipmentId, x.BorrowedDate, x.ExpectedReturnDate, x.ReturnedDate, x.Status)).ToArray());
+
+        await using var freshDb = await fixture.ContextFactory.CreateDbContextAsync();
+        var persistedStudent = await freshDb.Students.AsNoTracking()
+            .SingleAsync(x => x.Id == studentId);
+        Assert.Equal("ST-100", persistedStudent.StudentNumber);
+        Assert.Equal(updatedName, persistedStudent.FullName);
+        Assert.Equal(updatedContact, persistedStudent.ContactInformation);
+        Assert.True(persistedStudent.IsAllowedToBorrow);
+
+        var persistedBorrowings = await freshDb.Borrowings.AsNoTracking()
+            .Where(x => x.StudentId == studentId)
+            .OrderByDescending(x => x.DateBorrowed)
+            .ThenBy(x => x.Id)
+            .ToListAsync();
+        Assert.Equal(2, persistedBorrowings.Count);
+        Assert.Equal(
+            new[]
+            {
+                (e3BorrowingId, studentId, e3Id, Lab6ApiFixture.D.AddDays(-8), Lab6ApiFixture.D.AddDays(2), (DateOnly?)Lab6ApiFixture.D.AddDays(-2), EquipmentBorrowing.Domain.BorrowingStatus.Returned),
+                (e1BorrowingId, studentId, e1Id, Lab6ApiFixture.D.AddDays(-9), Lab6ApiFixture.D.AddDays(-1), (DateOnly?)null, EquipmentBorrowing.Domain.BorrowingStatus.Active)
+            },
+            persistedBorrowings.Select(x =>
+                (x.Id, x.StudentId, x.EquipmentId, x.DateBorrowed, x.ExpectedReturnDate, x.DateReturned, x.Status)).ToArray());
+    }
 }
