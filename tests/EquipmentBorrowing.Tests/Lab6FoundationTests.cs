@@ -309,4 +309,61 @@ public sealed class Lab6FoundationTests(Lab6ApiFixture fixture)
         Assert.False(persistedE2Equipment.IsAvailable);
         Assert.False(persistedE6Equipment.IsAvailable);
     }
+
+    [Fact]
+    public async Task TC6_U07_StudentHistory()
+    {
+        await fixture.ResetAsync();
+
+        int s1Id = fixture.StudentIds["ST-100"];
+        int s4Id = fixture.StudentIds["ST-400"];
+        int e1Id = fixture.EquipmentIds["EQ-001"];
+        int e3Id = fixture.EquipmentIds["EQ-003"];
+        int e1BorrowingId = fixture.BorrowingIds[$"{s1Id}:{e1Id}"];
+        int e3BorrowingId = fixture.BorrowingIds[$"{s1Id}:{e3Id}"];
+
+        var s1Response = await fixture.Client.GetAsync($"/api/v1/students/{s1Id}/borrowings");
+        Assert.Equal(HttpStatusCode.OK, s1Response.StatusCode);
+        var s1History = await s1Response.Content.ReadFromJsonAsync<BorrowingResponse[]>();
+        Assert.NotNull(s1History);
+        Assert.Equal(
+            new[]
+            {
+                (e3BorrowingId, s1Id, e3Id, Lab6ApiFixture.D.AddDays(-8), Lab6ApiFixture.D.AddDays(2), (DateOnly?)Lab6ApiFixture.D.AddDays(-2), "Returned"),
+                (e1BorrowingId, s1Id, e1Id, Lab6ApiFixture.D.AddDays(-9), Lab6ApiFixture.D.AddDays(-1), (DateOnly?)null, "Active")
+            },
+            s1History.Select(x =>
+                (x.Id, x.StudentId, x.EquipmentId, x.BorrowedDate, x.ExpectedReturnDate, x.ReturnedDate, x.Status)).ToArray());
+
+        var s4Response = await fixture.Client.GetAsync($"/api/v1/students/{s4Id}/borrowings");
+        Assert.Equal(HttpStatusCode.OK, s4Response.StatusCode);
+        var s4History = await s4Response.Content.ReadFromJsonAsync<BorrowingResponse[]>();
+        Assert.NotNull(s4History);
+        Assert.Empty(s4History);
+
+        var missingStudentResponse = await fixture.Client.GetAsync(
+            $"/api/v1/students/{int.MaxValue}/borrowings");
+        Assert.Equal(HttpStatusCode.NotFound, missingStudentResponse.StatusCode);
+
+        await using var freshDb = await fixture.ContextFactory.CreateDbContextAsync();
+        var persistedBorrowings = await freshDb.Borrowings.AsNoTracking().ToListAsync();
+        Assert.Equal(4, persistedBorrowings.Count);
+        Assert.Equal(0, persistedBorrowings.Count(x => x.StudentId == s4Id));
+        Assert.Contains(persistedBorrowings, x =>
+            x.Id == e1BorrowingId &&
+            x.StudentId == s1Id &&
+            x.EquipmentId == e1Id &&
+            x.DateBorrowed == Lab6ApiFixture.D.AddDays(-9) &&
+            x.ExpectedReturnDate == Lab6ApiFixture.D.AddDays(-1) &&
+            x.DateReturned is null &&
+            x.Status == EquipmentBorrowing.Domain.BorrowingStatus.Active);
+        Assert.Contains(persistedBorrowings, x =>
+            x.Id == e3BorrowingId &&
+            x.StudentId == s1Id &&
+            x.EquipmentId == e3Id &&
+            x.DateBorrowed == Lab6ApiFixture.D.AddDays(-8) &&
+            x.ExpectedReturnDate == Lab6ApiFixture.D.AddDays(2) &&
+            x.DateReturned == Lab6ApiFixture.D.AddDays(-2) &&
+            x.Status == EquipmentBorrowing.Domain.BorrowingStatus.Returned);
+    }
 }
