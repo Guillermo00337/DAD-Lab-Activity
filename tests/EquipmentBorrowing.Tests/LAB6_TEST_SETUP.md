@@ -17,4 +17,4 @@ $env:EQUIPMENT_BORROWING_TEST_CONNECTION_STRING = "Host=localhost;Database=equip
 dotnet test tests/EquipmentBorrowing.Tests/EquipmentBorrowing.Tests.csproj
 ```
 
-`Lab6FoundationTests` is a wiring check for the real HTTP pipeline, deterministic fixture, and independent PostgreSQL readback. It is not evidence that the remaining TC6 scenarios, API-01–16 coverage, manual acceptance checks, or restart verification have been completed.
+The Lab 6 automated cases are implemented in `Lab6FoundationTests.cs`. Following the E08 test-client timeout correction, the targeted E08 test passed 1/1 and the full suite passed 46/46 after removal of the temporary development delay middleware. Both manual acceptance checks are recorded in [`docs/ACTIVITY_6_MANUAL_ACCEPTANCE.md`](../../docs/ACTIVITY_6_MANUAL_ACCEPTANCE.md); test and acceptance traceability is in [`docs/ACTIVITY_6_TRACEABILITY_AND_VERIFICATION.md`](../../docs/ACTIVITY_6_TRACEABILITY_AND_VERIFICATION.md).

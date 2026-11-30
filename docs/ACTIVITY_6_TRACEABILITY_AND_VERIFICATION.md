@@ -1,6 +1,8 @@
 # Activity 6 Traceability and Verification Record
 
-Branch inspected: `activity-6`. Lab 5 baseline tag: `lab5-submitted` at `349f02645373b45b58ca99a3d68037db1c0e5c5b`. Fixed API test date: `D = 2026-11-30`.
+Branch: `activity-6`. Lab 6 tag at this audit: `lab6-submitted`. Revision: `084eb56895b26ff5b8f0938376ec0886fa552142`. Fixed API test date: `D = 2026-11-30`.
+
+At this audit, local `HEAD`, local tag `lab6-submitted`, and cached remote-tracking ref `origin/activity-6` all resolved to the revision above. A live `git ls-remote` check was attempted but could not resolve `github.com`; therefore the live remote refs could not be independently confirmed in this audit. The Lab 5 tag `lab5-submitted` remains at `349f02645373b45b58ca99a3d68037db1c0e5c5b`.
 
 ## Automated case coverage
 
@@ -36,9 +38,11 @@ These manual results are based on the observations and evidence recorded for MA6
 
 ## Automated execution record
 
-The latest full-suite result available in the work record before this audit was **46 total: 19 passed and 27 failed**. The failures were test fixture setup failures because `EQUIPMENT_BORROWING_TEST_CONNECTION_STRING` was not set to the required disposable PostgreSQL database. This result is historical and is not a passing suite result.
+After removing the temporary `LAB6_HTTP_DELAY_MS` middleware from `Program.cs`, the targeted `TC6_E08_FreshConnectionsAndApiRestart` test passed (**1/1**) and the full test suite passed (**46/46**). The Lab6Test fixed-clock configuration remains.
 
-The temporary `LAB6_HTTP_DELAY_MS` middleware was subsequently removed from `Program.cs`; the Lab6Test fixed-clock configuration remains. **No final full-suite run after that removal is recorded.** In this audit, plain `dotnet build` exited during solution restore without diagnostic errors. A subsequent `dotnet build --no-restore -m:1` completed with exit code 0. `git diff --check` was also run. These are build/whitespace checks, not automated test runs or database verification.
+The E08 startup failure was traced to the test helper's normal API `HttpClient` timeout of 3 seconds: the initial `POST /api/v1/students` at the then-current line 1786 could exceed that during the database round trip. The test-only client timeout was increased to 30 seconds. The separate readiness client still uses one-second probes with a bounded 30-second overall startup deadline, checks for API process exit, and retains stdout/stderr diagnostics on startup failure. E08 was rerun successfully after this correction, followed by the successful 46/46 full-suite run. No production API timeout was changed.
+
+The test project is run with the disposable PostgreSQL connection configured as described in [`LAB6_TEST_SETUP.md`](../tests/EquipmentBorrowing.Tests/LAB6_TEST_SETUP.md). Build and `git diff --check` results from earlier verification are separate from the test results above.
 
 ## Baseline preservation
 

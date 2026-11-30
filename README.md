@@ -11,6 +11,11 @@
 >
 > Activity 5 documents below are retained as the prior submission record. See the Activity 6 documents for the current lab verification status.
 >
+> **Run Lab 6 tests:** See the [Lab 6 test setup guide](tests/EquipmentBorrowing.Tests/LAB6_TEST_SETUP.md) for securely setting the database variable and meeting the disposable PostgreSQL requirements. From the repository root in PowerShell:
+> ```powershell
+> dotnet test tests/EquipmentBorrowing.Tests/EquipmentBorrowing.Tests.csproj
+> ```
+>
 > **Activity 5 documents:**
 > 1. [Setup guide](docs/ACTIVITY_5_SETUP.md)
 > 2. [Guarded database reset and seed script](docs/activity5-seed-reset.sql)
