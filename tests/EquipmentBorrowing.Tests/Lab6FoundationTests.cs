@@ -1193,4 +1193,134 @@ public sealed class Lab6FoundationTests(Lab6ApiFixture fixture)
         Assert.Equal(2, unchangedEquipment.Count);
         Assert.All(unchangedEquipment, equipment => Assert.True(equipment.IsAvailable));
     }
+
+    [Fact]
+    public async Task TC6_E03_ProtocolErrors()
+    {
+        await fixture.ResetAsync();
+
+        async Task AssertSafeErrorBodyAsync(HttpResponseMessage response)
+        {
+            var body = await response.Content.ReadAsStringAsync();
+            Assert.DoesNotContain("Exception", body, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("StackTrace", body, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("\r\n   at ", body, StringComparison.OrdinalIgnoreCase);
+        }
+
+        async Task<ApiError> ReadApiErrorAsync(HttpResponseMessage response)
+        {
+            var error = await response.Content.ReadFromJsonAsync<ApiError>();
+            Assert.NotNull(error);
+            Assert.False(string.IsNullOrWhiteSpace(error.Code));
+            Assert.False(string.IsNullOrWhiteSpace(error.Message));
+            return error;
+        }
+
+        using var malformedJsonRequest = new HttpRequestMessage(
+            HttpMethod.Post,
+            "/api/v1/students")
+        {
+            Content = new StringContent("{", System.Text.Encoding.UTF8, "application/json")
+        };
+        var malformedJsonResponse = await fixture.Client.SendAsync(malformedJsonRequest);
+        Assert.Equal(HttpStatusCode.BadRequest, malformedJsonResponse.StatusCode);
+        Assert.Equal("validation_error", (await ReadApiErrorAsync(malformedJsonResponse)).Code);
+        await AssertSafeErrorBodyAsync(malformedJsonResponse);
+
+        var invalidFieldsResponse = await fixture.Client.PostAsJsonAsync(
+            "/api/v1/students",
+            new CreateStudentRequest { StudentNumber = null, FullName = " " });
+        Assert.Equal(HttpStatusCode.BadRequest, invalidFieldsResponse.StatusCode);
+        Assert.Equal("validation_error", (await ReadApiErrorAsync(invalidFieldsResponse)).Code);
+        await AssertSafeErrorBodyAsync(invalidFieldsResponse);
+
+        int s4Id = fixture.StudentIds["ST-400"];
+        int e2Id = fixture.EquipmentIds["EQ-002"];
+        var invalidDateResponse = await fixture.Client.PostAsJsonAsync(
+            "/api/v1/borrowings",
+            new CreateBorrowingRequest
+            {
+                StudentId = s4Id,
+                EquipmentId = e2Id,
+                ExpectedReturnDate = Lab6ApiFixture.D
+            });
+        Assert.Equal(HttpStatusCode.BadRequest, invalidDateResponse.StatusCode);
+        Assert.Equal("validation_error", (await ReadApiErrorAsync(invalidDateResponse)).Code);
+        await AssertSafeErrorBodyAsync(invalidDateResponse);
+
+        var missingStudentResponse = await fixture.Client.GetAsync(
+            $"/api/v1/students/{int.MaxValue}");
+        Assert.Equal(HttpStatusCode.NotFound, missingStudentResponse.StatusCode);
+        Assert.Equal("not_found", (await ReadApiErrorAsync(missingStudentResponse)).Code);
+        await AssertSafeErrorBodyAsync(missingStudentResponse);
+
+        var unknownRouteResponse = await fixture.Client.GetAsync("/api/v1/unknown-lab6-route");
+        Assert.Equal(HttpStatusCode.NotFound, unknownRouteResponse.StatusCode);
+        await AssertSafeErrorBodyAsync(unknownRouteResponse);
+
+        var wrongMethodResponse = await fixture.Client.PutAsJsonAsync(
+            "/api/v1/borrowings",
+            new CreateBorrowingRequest
+            {
+                StudentId = s4Id,
+                EquipmentId = e2Id,
+                ExpectedReturnDate = Lab6ApiFixture.D.AddDays(2)
+            });
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, wrongMethodResponse.StatusCode);
+        await AssertSafeErrorBodyAsync(wrongMethodResponse);
+
+        int s1Id = fixture.StudentIds["ST-100"];
+        int e1Id = fixture.EquipmentIds["EQ-001"];
+        var businessConflictResponse = await fixture.Client.PostAsJsonAsync(
+            "/api/v1/borrowings",
+            new CreateBorrowingRequest
+            {
+                StudentId = s4Id,
+                EquipmentId = e1Id,
+                ExpectedReturnDate = Lab6ApiFixture.D.AddDays(2)
+            });
+        Assert.Equal(HttpStatusCode.Conflict, businessConflictResponse.StatusCode);
+        Assert.Equal("conflict", (await ReadApiErrorAsync(businessConflictResponse)).Code);
+        await AssertSafeErrorBodyAsync(businessConflictResponse);
+
+        await using var freshDb = await fixture.ContextFactory.CreateDbContextAsync();
+        Assert.Equal(4, await freshDb.Students.CountAsync());
+        Assert.Equal(7, await freshDb.Equipment.CountAsync());
+        Assert.Equal(4, await freshDb.Borrowings.CountAsync());
+        Assert.Equal(0, await freshDb.Borrowings.CountAsync(x => x.StudentId == s4Id));
+
+        int s3Id = fixture.StudentIds["ST-300"];
+        int e3Id = fixture.EquipmentIds["EQ-003"];
+        int e4Id = fixture.EquipmentIds["EQ-004"];
+        int e5Id = fixture.EquipmentIds["EQ-005"];
+        var expectedBorrowings = new[]
+        {
+            (Id: fixture.BorrowingIds[$"{s1Id}:{e1Id}"], StudentId: s1Id, EquipmentId: e1Id,
+                Borrowed: Lab6ApiFixture.D.AddDays(-9), Due: Lab6ApiFixture.D.AddDays(-1),
+                Returned: (DateOnly?)null, Status: EquipmentBorrowing.Domain.BorrowingStatus.Active),
+            (Id: fixture.BorrowingIds[$"{s1Id}:{e3Id}"], StudentId: s1Id, EquipmentId: e3Id,
+                Borrowed: Lab6ApiFixture.D.AddDays(-8), Due: Lab6ApiFixture.D.AddDays(2),
+                Returned: (DateOnly?)Lab6ApiFixture.D.AddDays(-2), Status: EquipmentBorrowing.Domain.BorrowingStatus.Returned),
+            (Id: fixture.BorrowingIds[$"{s3Id}:{e4Id}"], StudentId: s3Id, EquipmentId: e4Id,
+                Borrowed: Lab6ApiFixture.D.AddDays(-7), Due: Lab6ApiFixture.D.AddDays(2),
+                Returned: (DateOnly?)null, Status: EquipmentBorrowing.Domain.BorrowingStatus.Active),
+            (Id: fixture.BorrowingIds[$"{s3Id}:{e5Id}"], StudentId: s3Id, EquipmentId: e5Id,
+                Borrowed: Lab6ApiFixture.D.AddDays(-7), Due: Lab6ApiFixture.D.AddDays(2),
+                Returned: (DateOnly?)null, Status: EquipmentBorrowing.Domain.BorrowingStatus.Active)
+        }.OrderBy(x => x.Id).ToArray();
+        var persistedBorrowingEntities = await freshDb.Borrowings.AsNoTracking()
+            .OrderBy(x => x.Id)
+            .ToListAsync();
+        var persistedBorrowings = persistedBorrowingEntities
+            .Select(x => (Id: x.Id, StudentId: x.StudentId, EquipmentId: x.EquipmentId,
+                Borrowed: x.DateBorrowed, Due: x.ExpectedReturnDate,
+                Returned: x.DateReturned, Status: x.Status))
+            .ToArray();
+        Assert.Equal(expectedBorrowings, persistedBorrowings);
+
+        var persistedE2 = await freshDb.Equipment.AsNoTracking().SingleAsync(x => x.Id == e2Id);
+        var persistedE1 = await freshDb.Equipment.AsNoTracking().SingleAsync(x => x.Id == e1Id);
+        Assert.True(persistedE2.IsAvailable);
+        Assert.False(persistedE1.IsAvailable);
+    }
 }
