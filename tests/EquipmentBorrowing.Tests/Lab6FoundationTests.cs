@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
+using System.Net.Sockets;
 using EquipmentBorrowing.Api.Contracts;
 using EquipmentBorrowing.Desktop.Services;
 using EquipmentBorrowing.Infrastructure.Persistence;
@@ -1764,6 +1766,284 @@ public sealed class Lab6FoundationTests(Lab6ApiFixture fixture)
             .SingleAsync(x => x.Id == e2Id)).IsAvailable);
         Assert.True((await afterLostAcknowledgement.Equipment.AsNoTracking()
             .SingleAsync(x => x.Id == e6Id)).IsAvailable);
+    }
+
+    [Fact]
+    public async Task TC6_E08_FreshConnectionsAndApiRestart()
+    {
+        await fixture.ResetAsync();
+
+        string connectionString = Environment.GetEnvironmentVariable(
+            "EQUIPMENT_BORROWING_TEST_CONNECTION_STRING")!;
+        int port = GetAvailablePort();
+        var address = new Uri($"http://127.0.0.1:{port}/");
+        string apiDll = GetApiAssemblyPath();
+
+        await using var firstApi = await RunningLab6Api.StartAsync(
+            apiDll, address, connectionString, Lab6ApiFixture.D);
+
+        var createStudentResponse = await firstApi.Client.PostAsJsonAsync(
+            "/api/v1/students",
+            new CreateStudentRequest
+            {
+                StudentNumber = "ST-500",
+                FullName = "Eve Lab6",
+                Contact = "eve.lab6@example.edu"
+            });
+        Assert.Equal(HttpStatusCode.Created, createStudentResponse.StatusCode);
+        var createdStudent = await createStudentResponse.Content.ReadFromJsonAsync<StudentResponse>();
+        Assert.NotNull(createdStudent);
+        Assert.True(createdStudent.Id > 0);
+        Assert.Equal("ST-500", createdStudent.StudentNumber);
+        Assert.Equal("Eve Lab6", createdStudent.FullName);
+        Assert.Equal("eve.lab6@example.edu", createdStudent.Contact);
+        Assert.True(createdStudent.IsEligible);
+
+        var createEquipmentResponse = await firstApi.Client.PostAsJsonAsync(
+            "/api/v1/equipment",
+            new CreateEquipmentRequest
+            {
+                EquipmentCode = "EQ-008",
+                Name = "Headset",
+                Description = "Lab 6 process-restart equipment"
+            });
+        Assert.Equal(HttpStatusCode.Created, createEquipmentResponse.StatusCode);
+        var createdEquipment = await createEquipmentResponse.Content.ReadFromJsonAsync<EquipmentResponse>();
+        Assert.NotNull(createdEquipment);
+        Assert.True(createdEquipment.Id > 0);
+        Assert.Equal("EQ-008", createdEquipment.EquipmentCode);
+        Assert.Equal("Headset", createdEquipment.Name);
+        Assert.Equal("Lab 6 process-restart equipment", createdEquipment.Description);
+        Assert.True(createdEquipment.IsAvailable);
+
+        var dueDate = Lab6ApiFixture.D.AddDays(2);
+        var createBorrowingResponse = await firstApi.Client.PostAsJsonAsync(
+            "/api/v1/borrowings",
+            new CreateBorrowingRequest
+            {
+                StudentId = createdStudent.Id,
+                EquipmentId = createdEquipment.Id,
+                ExpectedReturnDate = dueDate
+            });
+        Assert.Equal(HttpStatusCode.Created, createBorrowingResponse.StatusCode);
+        var createdBorrowing = await createBorrowingResponse.Content.ReadFromJsonAsync<BorrowingResponse>();
+        Assert.NotNull(createdBorrowing);
+        Assert.True(createdBorrowing.Id > 0);
+        Assert.Equal(createdStudent.Id, createdBorrowing.StudentId);
+        Assert.Equal(createdEquipment.Id, createdBorrowing.EquipmentId);
+        Assert.Equal(Lab6ApiFixture.D, createdBorrowing.BorrowedDate);
+        Assert.Equal(dueDate, createdBorrowing.ExpectedReturnDate);
+        Assert.Null(createdBorrowing.ReturnedDate);
+        Assert.Equal("Active", createdBorrowing.Status);
+
+        await using (var afterCheckoutDb = await fixture.ContextFactory.CreateDbContextAsync())
+        {
+            Assert.Equal(5, await afterCheckoutDb.Students.CountAsync());
+            Assert.Equal(8, await afterCheckoutDb.Equipment.CountAsync());
+            Assert.Equal(5, await afterCheckoutDb.Borrowings.CountAsync());
+            var persistedStudent = await afterCheckoutDb.Students.AsNoTracking()
+                .SingleAsync(x => x.Id == createdStudent.Id);
+            Assert.Equal("ST-500", persistedStudent.StudentNumber);
+            Assert.Equal("Eve Lab6", persistedStudent.FullName);
+            Assert.Equal("eve.lab6@example.edu", persistedStudent.ContactInformation);
+            var persistedEquipment = await afterCheckoutDb.Equipment.AsNoTracking()
+                .SingleAsync(x => x.Id == createdEquipment.Id);
+            Assert.Equal("EQ-008", persistedEquipment.AssetTag);
+            Assert.Equal("Headset", persistedEquipment.Name);
+            Assert.False(persistedEquipment.IsAvailable);
+            var persistedBorrowing = await afterCheckoutDb.Borrowings.AsNoTracking()
+                .SingleAsync(x => x.Id == createdBorrowing.Id);
+            Assert.Equal(createdStudent.Id, persistedBorrowing.StudentId);
+            Assert.Equal(createdEquipment.Id, persistedBorrowing.EquipmentId);
+            Assert.Equal(Lab6ApiFixture.D, persistedBorrowing.DateBorrowed);
+            Assert.Equal(dueDate, persistedBorrowing.ExpectedReturnDate);
+            Assert.Null(persistedBorrowing.DateReturned);
+            Assert.Equal(EquipmentBorrowing.Domain.BorrowingStatus.Active, persistedBorrowing.Status);
+        }
+
+        var returnResponse = await firstApi.Client.PostAsJsonAsync(
+            $"/api/v1/borrowings/{createdBorrowing.Id}/return",
+            new EmptyJsonObject());
+        Assert.Equal(HttpStatusCode.OK, returnResponse.StatusCode);
+        var returnedBorrowing = await returnResponse.Content.ReadFromJsonAsync<BorrowingResponse>();
+        Assert.NotNull(returnedBorrowing);
+        Assert.Equal(createdBorrowing.Id, returnedBorrowing.Id);
+        Assert.Equal(createdStudent.Id, returnedBorrowing.StudentId);
+        Assert.Equal(createdEquipment.Id, returnedBorrowing.EquipmentId);
+        Assert.Equal(Lab6ApiFixture.D, returnedBorrowing.ReturnedDate);
+        Assert.Equal("Returned", returnedBorrowing.Status);
+
+        await using (var afterReturnDb = await fixture.ContextFactory.CreateDbContextAsync())
+        {
+            Assert.Equal(5, await afterReturnDb.Borrowings.CountAsync());
+            var persistedBorrowing = await afterReturnDb.Borrowings.AsNoTracking()
+                .SingleAsync(x => x.Id == createdBorrowing.Id);
+            Assert.Equal(EquipmentBorrowing.Domain.BorrowingStatus.Returned, persistedBorrowing.Status);
+            Assert.Equal(Lab6ApiFixture.D, persistedBorrowing.DateReturned);
+            Assert.Equal(createdStudent.Id, persistedBorrowing.StudentId);
+            Assert.Equal(createdEquipment.Id, persistedBorrowing.EquipmentId);
+            Assert.True((await afterReturnDb.Equipment.AsNoTracking()
+                .SingleAsync(x => x.Id == createdEquipment.Id)).IsAvailable);
+        }
+
+        await firstApi.StopAsync();
+
+        // Start a new API process on the same address and retrieve the persisted records.
+        await using var restartedApi = await RunningLab6Api.StartAsync(
+            apiDll, address, connectionString, Lab6ApiFixture.D);
+        var studentAfterRestartResponse = await restartedApi.Client.GetAsync(
+            $"/api/v1/students/{createdStudent.Id}");
+        Assert.Equal(HttpStatusCode.OK, studentAfterRestartResponse.StatusCode);
+        var studentAfterRestart = await studentAfterRestartResponse.Content.ReadFromJsonAsync<StudentResponse>();
+        Assert.NotNull(studentAfterRestart);
+        Assert.Equal(createdStudent.Id, studentAfterRestart.Id);
+        Assert.Equal("ST-500", studentAfterRestart.StudentNumber);
+        Assert.Equal("Eve Lab6", studentAfterRestart.FullName);
+
+        var equipmentAfterRestartResponse = await restartedApi.Client.GetAsync(
+            $"/api/v1/equipment/{createdEquipment.Id}");
+        Assert.Equal(HttpStatusCode.OK, equipmentAfterRestartResponse.StatusCode);
+        var equipmentAfterRestart = await equipmentAfterRestartResponse.Content.ReadFromJsonAsync<EquipmentResponse>();
+        Assert.NotNull(equipmentAfterRestart);
+        Assert.Equal(createdEquipment.Id, equipmentAfterRestart.Id);
+        Assert.Equal("EQ-008", equipmentAfterRestart.EquipmentCode);
+        Assert.True(equipmentAfterRestart.IsAvailable);
+
+        var borrowingAfterRestartResponse = await restartedApi.Client.GetAsync(
+            $"/api/v1/borrowings/{createdBorrowing.Id}");
+        Assert.Equal(HttpStatusCode.OK, borrowingAfterRestartResponse.StatusCode);
+        var borrowingAfterRestart = await borrowingAfterRestartResponse.Content.ReadFromJsonAsync<BorrowingResponse>();
+        Assert.NotNull(borrowingAfterRestart);
+        Assert.Equal(createdBorrowing.Id, borrowingAfterRestart.Id);
+        Assert.Equal(createdStudent.Id, borrowingAfterRestart.StudentId);
+        Assert.Equal(createdEquipment.Id, borrowingAfterRestart.EquipmentId);
+        Assert.Equal(Lab6ApiFixture.D, borrowingAfterRestart.BorrowedDate);
+        Assert.Equal(dueDate, borrowingAfterRestart.ExpectedReturnDate);
+        Assert.Equal(Lab6ApiFixture.D, borrowingAfterRestart.ReturnedDate);
+        Assert.Equal("Returned", borrowingAfterRestart.Status);
+
+        var studentHistoryResponse = await restartedApi.Client.GetAsync(
+            $"/api/v1/students/{createdStudent.Id}/borrowings");
+        Assert.Equal(HttpStatusCode.OK, studentHistoryResponse.StatusCode);
+        var studentHistory = await studentHistoryResponse.Content.ReadFromJsonAsync<BorrowingResponse[]>();
+        Assert.NotNull(studentHistory);
+        Assert.Equal(createdBorrowing.Id, Assert.Single(studentHistory).Id);
+
+        await using var afterRestartDb = await fixture.ContextFactory.CreateDbContextAsync();
+        Assert.Equal(5, await afterRestartDb.Students.CountAsync());
+        Assert.Equal(8, await afterRestartDb.Equipment.CountAsync());
+        Assert.Equal(5, await afterRestartDb.Borrowings.CountAsync());
+        var finalStudent = await afterRestartDb.Students.AsNoTracking()
+            .SingleAsync(x => x.Id == createdStudent.Id);
+        var finalEquipment = await afterRestartDb.Equipment.AsNoTracking()
+            .SingleAsync(x => x.Id == createdEquipment.Id);
+        var finalBorrowing = await afterRestartDb.Borrowings.AsNoTracking()
+            .SingleAsync(x => x.Id == createdBorrowing.Id);
+        Assert.Equal(studentAfterRestart.Id, finalStudent.Id);
+        Assert.Equal(studentAfterRestart.StudentNumber, finalStudent.StudentNumber);
+        Assert.Equal(equipmentAfterRestart.EquipmentCode, finalEquipment.AssetTag);
+        Assert.Equal(equipmentAfterRestart.IsAvailable, finalEquipment.IsAvailable);
+        Assert.Equal(borrowingAfterRestart.Id, finalBorrowing.Id);
+        Assert.Equal(borrowingAfterRestart.StudentId, finalBorrowing.StudentId);
+        Assert.Equal(borrowingAfterRestart.EquipmentId, finalBorrowing.EquipmentId);
+        Assert.Equal(borrowingAfterRestart.ReturnedDate, finalBorrowing.DateReturned);
+        Assert.Equal(EquipmentBorrowing.Domain.BorrowingStatus.Returned, finalBorrowing.Status);
+    }
+
+    private static int GetAvailablePort()
+    {
+        using var listener = new TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        return ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+    }
+
+    private static string GetApiAssemblyPath()
+    {
+        string repositoryRoot = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        string configuration = new DirectoryInfo(
+            AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).Parent!.Name;
+        string targetFramework = new DirectoryInfo(
+            AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).Name;
+        return Path.Combine(repositoryRoot, "src", "EquipmentBorrowing.Api", "bin",
+            configuration, targetFramework, "EquipmentBorrowing.Api.dll");
+    }
+
+    private sealed class RunningLab6Api(Process process, HttpClient client) : IAsyncDisposable
+    {
+        public HttpClient Client { get; } = client;
+
+        public static async Task<RunningLab6Api> StartAsync(
+            string apiDll,
+            Uri address,
+            string connectionString,
+            DateOnly fixedDate)
+        {
+            Assert.True(File.Exists(apiDll), $"API assembly was not found: {apiDll}");
+            var startInfo = new ProcessStartInfo("dotnet")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = Path.GetDirectoryName(apiDll)!
+            };
+            startInfo.ArgumentList.Add(apiDll);
+            startInfo.Environment["ASPNETCORE_ENVIRONMENT"] = "Lab6Test";
+            startInfo.Environment["DOTNET_ENVIRONMENT"] = "Lab6Test";
+            startInfo.Environment["ASPNETCORE_URLS"] = address.GetLeftPart(UriPartial.Authority);
+            startInfo.Environment["EQUIPMENT_BORROWING_CONNECTION_STRING"] = connectionString;
+            startInfo.Environment["EQUIPMENT_BORROWING_TEST_DATE"] = fixedDate.ToString("yyyy-MM-dd");
+
+            var process = Process.Start(startInfo)
+                ?? throw new InvalidOperationException("The Lab 6 API process did not start.");
+            var client = new HttpClient { BaseAddress = address, Timeout = TimeSpan.FromSeconds(3) };
+            var runningApi = new RunningLab6Api(process, client);
+
+            try
+            {
+                for (int attempt = 0; attempt < 150; attempt++)
+                {
+                    if (process.HasExited)
+                        throw new InvalidOperationException(
+                            $"The Lab 6 API process exited during startup with code {process.ExitCode}.");
+
+                    try
+                    {
+                        using var response = await client.GetAsync("/api/v1/equipment");
+                        if (response.StatusCode == HttpStatusCode.OK)
+                            return runningApi;
+                    }
+                    catch (HttpRequestException)
+                    {
+                        // Kestrel has not started listening yet.
+                    }
+
+                    await Task.Delay(100);
+                }
+
+                throw new TimeoutException("The Lab 6 API did not become ready within 15 seconds.");
+            }
+            catch
+            {
+                await runningApi.DisposeAsync();
+                throw;
+            }
+        }
+
+        public async Task StopAsync()
+        {
+            Client.Dispose();
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync();
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await StopAsync();
+            process.Dispose();
+        }
     }
 
     private sealed class UnreachableApiHandler : HttpMessageHandler
