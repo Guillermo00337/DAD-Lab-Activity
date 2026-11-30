@@ -1067,4 +1067,130 @@ public sealed class Lab6FoundationTests(Lab6ApiFixture fixture)
         Assert.Equal("Laptop", e2.Name);
         Assert.True(e2.IsAvailable);
     }
+
+    [Fact]
+    public async Task TC6_E02_LimitBoundaries()
+    {
+        var dueDate = Lab6ApiFixture.D.AddDays(2);
+
+        // E02a: S3 already has two active loans, so one more reaches the limit of three.
+        await fixture.ResetAsync();
+        int s3Id = fixture.StudentIds["ST-300"];
+        int e2Id = fixture.EquipmentIds["EQ-002"];
+
+        var singleResponse = await fixture.Client.PostAsJsonAsync(
+            "/api/v1/borrowings",
+            new CreateBorrowingRequest
+            {
+                StudentId = s3Id,
+                EquipmentId = e2Id,
+                ExpectedReturnDate = dueDate
+            });
+        Assert.Equal(HttpStatusCode.Created, singleResponse.StatusCode);
+        var singleBorrowing = await singleResponse.Content.ReadFromJsonAsync<BorrowingResponse>();
+        Assert.NotNull(singleBorrowing);
+        Assert.Equal(s3Id, singleBorrowing.StudentId);
+        Assert.Equal(e2Id, singleBorrowing.EquipmentId);
+        Assert.Equal(Lab6ApiFixture.D, singleBorrowing.BorrowedDate);
+        Assert.Equal(dueDate, singleBorrowing.ExpectedReturnDate);
+        Assert.Equal("Active", singleBorrowing.Status);
+        Assert.Null(singleBorrowing.ReturnedDate);
+
+        await using (var singleDb = await fixture.ContextFactory.CreateDbContextAsync())
+        {
+            Assert.Equal(3, await singleDb.Borrowings.CountAsync(x =>
+                x.StudentId == s3Id && x.Status == EquipmentBorrowing.Domain.BorrowingStatus.Active));
+            var persisted = await singleDb.Borrowings.AsNoTracking()
+                .SingleAsync(x => x.Id == singleBorrowing.Id);
+            Assert.Equal(Lab6ApiFixture.D, persisted.DateBorrowed);
+            Assert.Equal(dueDate, persisted.ExpectedReturnDate);
+            Assert.Equal(EquipmentBorrowing.Domain.BorrowingStatus.Active, persisted.Status);
+            Assert.False(await singleDb.Equipment.AsNoTracking()
+                .Where(x => x.Id == e2Id)
+                .Select(x => x.IsAvailable)
+                .SingleAsync());
+        }
+
+        // E02b: S1 has one active loan; checking out two items reaches the limit of three.
+        await fixture.ResetAsync();
+        int s1Id = fixture.StudentIds["ST-100"];
+        e2Id = fixture.EquipmentIds["EQ-002"];
+        int e6Id = fixture.EquipmentIds["EQ-006"];
+
+        var multiResponse = await fixture.Client.PostAsJsonAsync(
+            "/api/v1/checkout-requests",
+            new CreateCheckoutRequest
+            {
+                StudentId = s1Id,
+                EquipmentIds = new List<int> { e2Id, e6Id },
+                ExpectedReturnDate = dueDate
+            });
+        Assert.Equal(HttpStatusCode.Created, multiResponse.StatusCode);
+        var multiCheckout = await multiResponse.Content.ReadFromJsonAsync<CheckoutResponse>();
+        Assert.NotNull(multiCheckout);
+        Assert.Equal(2, multiCheckout.Borrowings.Count);
+        var multiE2 = Assert.Single(multiCheckout.Borrowings, x => x.EquipmentId == e2Id);
+        var multiE6 = Assert.Single(multiCheckout.Borrowings, x => x.EquipmentId == e6Id);
+        Assert.Equal(s1Id, multiE2.StudentId);
+        Assert.Equal(s1Id, multiE6.StudentId);
+        Assert.NotEqual(multiE2.Id, multiE6.Id);
+        Assert.Equal(Lab6ApiFixture.D, multiE2.BorrowedDate);
+        Assert.Equal(Lab6ApiFixture.D, multiE6.BorrowedDate);
+        Assert.Equal(dueDate, multiE2.ExpectedReturnDate);
+        Assert.Equal(dueDate, multiE6.ExpectedReturnDate);
+        Assert.Equal("Active", multiE2.Status);
+        Assert.Equal("Active", multiE6.Status);
+
+        await using (var multiDb = await fixture.ContextFactory.CreateDbContextAsync())
+        {
+            Assert.Equal(3, await multiDb.Borrowings.CountAsync(x =>
+                x.StudentId == s1Id && x.Status == EquipmentBorrowing.Domain.BorrowingStatus.Active));
+            var persistedMulti = await multiDb.Borrowings.AsNoTracking()
+                .Where(x => x.Id == multiE2.Id || x.Id == multiE6.Id)
+                .ToListAsync();
+            Assert.Equal(2, persistedMulti.Count);
+            Assert.All(persistedMulti, borrowing =>
+            {
+                Assert.Equal(s1Id, borrowing.StudentId);
+                Assert.Equal(Lab6ApiFixture.D, borrowing.DateBorrowed);
+                Assert.Equal(dueDate, borrowing.ExpectedReturnDate);
+                Assert.Equal(EquipmentBorrowing.Domain.BorrowingStatus.Active, borrowing.Status);
+            });
+            var availableValues = await multiDb.Equipment.AsNoTracking()
+                .Where(x => x.Id == e2Id || x.Id == e6Id)
+                .Select(x => x.IsAvailable)
+                .ToListAsync();
+            Assert.Equal(2, availableValues.Count);
+            Assert.All(availableValues, available => Assert.False(available));
+        }
+
+        // E02c: S3 is already at two active loans; two more must fail without partial writes.
+        await fixture.ResetAsync();
+        s3Id = fixture.StudentIds["ST-300"];
+        e2Id = fixture.EquipmentIds["EQ-002"];
+        e6Id = fixture.EquipmentIds["EQ-006"];
+
+        var overLimitResponse = await fixture.Client.PostAsJsonAsync(
+            "/api/v1/checkout-requests",
+            new CreateCheckoutRequest
+            {
+                StudentId = s3Id,
+                EquipmentIds = new List<int> { e2Id, e6Id },
+                ExpectedReturnDate = dueDate
+            });
+        Assert.Equal(HttpStatusCode.Conflict, overLimitResponse.StatusCode);
+
+        await using var overLimitDb = await fixture.ContextFactory.CreateDbContextAsync();
+        Assert.Equal(4, await overLimitDb.Borrowings.CountAsync());
+        Assert.Equal(2, await overLimitDb.Borrowings.CountAsync(x =>
+            x.StudentId == s3Id && x.Status == EquipmentBorrowing.Domain.BorrowingStatus.Active));
+        Assert.Empty(await overLimitDb.Borrowings.AsNoTracking()
+            .Where(x => x.EquipmentId == e2Id || x.EquipmentId == e6Id)
+            .ToListAsync());
+        var unchangedEquipment = await overLimitDb.Equipment.AsNoTracking()
+            .Where(x => x.Id == e2Id || x.Id == e6Id)
+            .ToListAsync();
+        Assert.Equal(2, unchangedEquipment.Count);
+        Assert.All(unchangedEquipment, equipment => Assert.True(equipment.IsAvailable));
+    }
 }
