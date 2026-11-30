@@ -1404,4 +1404,84 @@ public sealed class Lab6FoundationTests(Lab6ApiFixture fixture)
         Assert.True((await freshDb.Equipment.AsNoTracking().SingleAsync(x => x.Id == e2Id)).IsAvailable);
         Assert.True((await freshDb.Equipment.AsNoTracking().SingleAsync(x => x.Id == e6Id)).IsAvailable);
     }
+
+    [Fact]
+    public async Task TC6_E05_StaleAndConflictingState()
+    {
+        await fixture.ResetAsync();
+
+        int s4Id = fixture.StudentIds["ST-400"];
+        int e2Id = fixture.EquipmentIds["EQ-002"];
+        int e6Id = fixture.EquipmentIds["EQ-006"];
+        var dueDate = Lab6ApiFixture.D.AddDays(2);
+
+        // Observe E2 as available from the reset fixture, then issue it through the API.
+        var equipmentResponse = await fixture.Client.GetAsync($"/api/v1/equipment/{e2Id}");
+        Assert.Equal(HttpStatusCode.OK, equipmentResponse.StatusCode);
+        var availableE2 = await equipmentResponse.Content.ReadFromJsonAsync<EquipmentResponse>();
+        Assert.NotNull(availableE2);
+        Assert.True(availableE2.IsAvailable);
+
+        var firstCheckoutResponse = await fixture.Client.PostAsJsonAsync(
+            "/api/v1/borrowings",
+            new CreateBorrowingRequest
+            {
+                StudentId = s4Id,
+                EquipmentId = e2Id,
+                ExpectedReturnDate = dueDate
+            });
+        Assert.Equal(HttpStatusCode.Created, firstCheckoutResponse.StatusCode);
+        var firstBorrowing = await firstCheckoutResponse.Content.ReadFromJsonAsync<BorrowingResponse>();
+        Assert.NotNull(firstBorrowing);
+        Assert.True(firstBorrowing.Id > 0);
+        Assert.Equal(s4Id, firstBorrowing.StudentId);
+        Assert.Equal(e2Id, firstBorrowing.EquipmentId);
+        Assert.Equal(Lab6ApiFixture.D, firstBorrowing.BorrowedDate);
+        Assert.Equal(dueDate, firstBorrowing.ExpectedReturnDate);
+        Assert.Equal("Active", firstBorrowing.Status);
+        Assert.Null(firstBorrowing.ReturnedDate);
+
+        // This request is based on stale availability and includes E6 to detect partial writes.
+        var staleCheckoutResponse = await fixture.Client.PostAsJsonAsync(
+            "/api/v1/checkout-requests",
+            new CreateCheckoutRequest
+            {
+                StudentId = s4Id,
+                EquipmentIds = new List<int> { e2Id, e6Id },
+                ExpectedReturnDate = dueDate
+            });
+        Assert.Equal(HttpStatusCode.Conflict, staleCheckoutResponse.StatusCode);
+        var staleError = await staleCheckoutResponse.Content.ReadFromJsonAsync<ApiError>();
+        Assert.NotNull(staleError);
+        Assert.Equal("conflict", staleError.Code);
+
+        // Bypass the API and prove PostgreSQL rejects a second active row for E2.
+        await using (var directDb = await fixture.ContextFactory.CreateDbContextAsync())
+        {
+            directDb.Borrowings.Add(new EquipmentBorrowing.Domain.Borrowing(
+                0, s4Id, e2Id, Lab6ApiFixture.D, dueDate));
+            var rejectedInsert = await Assert.ThrowsAsync<DbUpdateException>(
+                () => directDb.SaveChangesAsync());
+            var postgresError = Assert.IsType<Npgsql.PostgresException>(rejectedInsert.InnerException);
+            Assert.Equal(Npgsql.PostgresErrorCodes.UniqueViolation, postgresError.SqlState);
+            Assert.Equal("UX_Borrowings_OneActivePerEquipment", postgresError.ConstraintName);
+        }
+
+        // Read the committed state over a separate connection after the failed direct insert.
+        await using var freshDb = await fixture.ContextFactory.CreateDbContextAsync();
+        Assert.Equal(5, await freshDb.Borrowings.CountAsync());
+        var activeE2 = await freshDb.Borrowings.AsNoTracking()
+            .Where(x => x.EquipmentId == e2Id &&
+                x.Status == EquipmentBorrowing.Domain.BorrowingStatus.Active)
+            .ToListAsync();
+        var onlyActiveE2 = Assert.Single(activeE2);
+        Assert.Equal(firstBorrowing.Id, onlyActiveE2.Id);
+        Assert.Equal(s4Id, onlyActiveE2.StudentId);
+
+        Assert.Empty(await freshDb.Borrowings.AsNoTracking()
+            .Where(x => x.StudentId == s4Id && x.EquipmentId == e6Id)
+            .ToListAsync());
+        Assert.False((await freshDb.Equipment.AsNoTracking().SingleAsync(x => x.Id == e2Id)).IsAvailable);
+        Assert.True((await freshDb.Equipment.AsNoTracking().SingleAsync(x => x.Id == e6Id)).IsAvailable);
+    }
 }
