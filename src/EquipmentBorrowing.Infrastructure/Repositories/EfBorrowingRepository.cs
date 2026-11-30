@@ -88,6 +88,8 @@ public sealed class EfBorrowingRepository : IBorrowingRepository
             var records = new List<Borrowing>(equipment.Count);
             bool injectTestFailure = requireMultiple &&
                 string.Equals(Environment.GetEnvironmentVariable("EQUIPMENT_BORROWING_TEST_FAIL_AFTER_FIRST_INSERT"), "true", StringComparison.OrdinalIgnoreCase);
+            bool injectTestException = requireMultiple &&
+                string.Equals(Environment.GetEnvironmentVariable("EQUIPMENT_BORROWING_TEST_THROW_AFTER_FIRST_INSERT"), "true", StringComparison.OrdinalIgnoreCase);
             int persistedWithinTransaction = 0;
             foreach (var item in equipment)
             {
@@ -104,6 +106,8 @@ public sealed class EfBorrowingRepository : IBorrowingRepository
                     await transaction.RollbackAsync(cancellationToken);
                     return CheckoutResult.Failure("TEST ONLY: deliberate failure after the first item was written inside the transaction. The entire checkout was rolled back; verify with a fresh database connection.");
                 }
+                if (injectTestException && persistedWithinTransaction == 1)
+                    throw new InvalidOperationException("TEST ONLY: deliberate exception after the first item was written inside the transaction.");
             }
 
             try

@@ -1323,4 +1323,85 @@ public sealed class Lab6FoundationTests(Lab6ApiFixture fixture)
         Assert.True(persistedE2.IsAvailable);
         Assert.False(persistedE1.IsAvailable);
     }
+
+    [Fact]
+    public async Task TC6_E04_PostgreSqlRollback()
+    {
+        await fixture.ResetAsync();
+
+        int s4Id = fixture.StudentIds["ST-400"];
+        int e2Id = fixture.EquipmentIds["EQ-002"];
+        int e6Id = fixture.EquipmentIds["EQ-006"];
+        var previousInjection = Environment.GetEnvironmentVariable(
+            "EQUIPMENT_BORROWING_TEST_THROW_AFTER_FIRST_INSERT");
+
+        (int Id, int StudentId, int EquipmentId, DateOnly Borrowed, DateOnly Due,
+            DateOnly? Returned, EquipmentBorrowing.Domain.BorrowingStatus Status)[] baselineBorrowings;
+        (int Id, string Code, string Name, bool IsAvailable)[] baselineEquipment;
+
+        await using (var baselineDb = await fixture.ContextFactory.CreateDbContextAsync())
+        {
+            var rows = await baselineDb.Borrowings.AsNoTracking().OrderBy(x => x.Id).ToListAsync();
+            baselineBorrowings = rows.Select(x => (x.Id, x.StudentId, x.EquipmentId,
+                x.DateBorrowed, x.ExpectedReturnDate, x.DateReturned, x.Status)).ToArray();
+            var equipment = await baselineDb.Equipment.AsNoTracking().OrderBy(x => x.Id).ToListAsync();
+            baselineEquipment = equipment.Select(x => (x.Id, x.AssetTag, x.Name, x.IsAvailable)).ToArray();
+        }
+
+        HttpResponseMessage failedResponse;
+        try
+        {
+            Environment.SetEnvironmentVariable(
+                "EQUIPMENT_BORROWING_TEST_THROW_AFTER_FIRST_INSERT",
+                "true");
+
+            failedResponse = await fixture.Client.PostAsJsonAsync(
+                "/api/v1/checkout-requests",
+                new CreateCheckoutRequest
+                {
+                    StudentId = s4Id,
+                    EquipmentIds = new List<int> { e2Id, e6Id },
+                    ExpectedReturnDate = Lab6ApiFixture.D.AddDays(2)
+                });
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(
+                "EQUIPMENT_BORROWING_TEST_THROW_AFTER_FIRST_INSERT",
+                previousInjection);
+        }
+
+        Assert.Equal(HttpStatusCode.InternalServerError, failedResponse.StatusCode);
+        var errorBody = await failedResponse.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("Exception", errorBody, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("StackTrace", errorBody, StringComparison.OrdinalIgnoreCase);
+        var safeError = await failedResponse.Content.ReadFromJsonAsync<ApiError>();
+        Assert.NotNull(safeError);
+        Assert.Equal("server_error", safeError.Code);
+        Assert.Equal("An unexpected server error occurred.", safeError.Message);
+
+        // This new context opens a separate PostgreSQL connection after the request
+        // transaction and its DbContext have been disposed.
+        await using var freshDb = await fixture.ContextFactory.CreateDbContextAsync();
+        var persistedBorrowingEntities = await freshDb.Borrowings.AsNoTracking()
+            .OrderBy(x => x.Id)
+            .ToListAsync();
+        var persistedBorrowings = persistedBorrowingEntities.Select(x => (x.Id, x.StudentId,
+            x.EquipmentId, x.DateBorrowed, x.ExpectedReturnDate, x.DateReturned, x.Status)).ToArray();
+        Assert.Equal(baselineBorrowings, persistedBorrowings);
+
+        var persistedEquipmentEntities = await freshDb.Equipment.AsNoTracking()
+            .OrderBy(x => x.Id)
+            .ToListAsync();
+        var persistedEquipment = persistedEquipmentEntities
+            .Select(x => (x.Id, x.AssetTag, x.Name, x.IsAvailable))
+            .ToArray();
+        Assert.Equal(baselineEquipment, persistedEquipment);
+        Assert.Empty(await freshDb.Borrowings.AsNoTracking()
+            .Where(x => x.StudentId == s4Id &&
+                (x.EquipmentId == e2Id || x.EquipmentId == e6Id))
+            .ToListAsync());
+        Assert.True((await freshDb.Equipment.AsNoTracking().SingleAsync(x => x.Id == e2Id)).IsAvailable);
+        Assert.True((await freshDb.Equipment.AsNoTracking().SingleAsync(x => x.Id == e6Id)).IsAvailable);
+    }
 }
