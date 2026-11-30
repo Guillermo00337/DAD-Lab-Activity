@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
 using System.Net.Sockets;
+using System.Text;
 using EquipmentBorrowing.Api.Contracts;
 using EquipmentBorrowing.Desktop.Services;
 using EquipmentBorrowing.Infrastructure.Persistence;
@@ -1984,6 +1985,8 @@ public sealed class Lab6FoundationTests(Lab6ApiFixture fixture)
             {
                 UseShellExecute = false,
                 CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
                 WorkingDirectory = Path.GetDirectoryName(apiDll)!
             };
             startInfo.ArgumentList.Add(apiDll);
@@ -1995,20 +1998,56 @@ public sealed class Lab6FoundationTests(Lab6ApiFixture fixture)
 
             var process = Process.Start(startInfo)
                 ?? throw new InvalidOperationException("The Lab 6 API process did not start.");
-            var client = new HttpClient { BaseAddress = address, Timeout = TimeSpan.FromSeconds(3) };
+            var client = new HttpClient { BaseAddress = address, Timeout = TimeSpan.FromSeconds(30) };
             var runningApi = new RunningLab6Api(process, client);
+            var diagnosticLock = new object();
+            var standardOutput = new StringBuilder();
+            var standardError = new StringBuilder();
+
+            void AppendDiagnostic(StringBuilder buffer, string? line)
+            {
+                if (line is null)
+                    return;
+
+                lock (diagnosticLock)
+                {
+                    buffer.AppendLine(line);
+                    if (buffer.Length > 8_000)
+                        buffer.Remove(0, buffer.Length - 8_000);
+                }
+            }
+
+            string GetStartupDiagnostics()
+            {
+                lock (diagnosticLock)
+                    return $"stdout:\n{standardOutput}\nstderr:\n{standardError}";
+            }
+
+            process.OutputDataReceived += (_, args) => AppendDiagnostic(standardOutput, args.Data);
+            process.ErrorDataReceived += (_, args) => AppendDiagnostic(standardError, args.Data);
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
 
             try
             {
-                for (int attempt = 0; attempt < 150; attempt++)
+                using var readinessClient = new HttpClient
+                {
+                    BaseAddress = address,
+                    Timeout = TimeSpan.FromSeconds(1)
+                };
+                var startupDeadline = TimeSpan.FromSeconds(30);
+                var startupTimer = Stopwatch.StartNew();
+
+                while (startupTimer.Elapsed < startupDeadline)
                 {
                     if (process.HasExited)
                         throw new InvalidOperationException(
-                            $"The Lab 6 API process exited during startup with code {process.ExitCode}.");
+                            $"The Lab 6 API process exited during startup with code {process.ExitCode}. " +
+                            GetStartupDiagnostics());
 
                     try
                     {
-                        using var response = await client.GetAsync("/api/v1/equipment");
+                        using var response = await readinessClient.GetAsync("/api/v1/equipment");
                         if (response.StatusCode == HttpStatusCode.OK)
                             return runningApi;
                     }
@@ -2016,11 +2055,24 @@ public sealed class Lab6FoundationTests(Lab6ApiFixture fixture)
                     {
                         // Kestrel has not started listening yet.
                     }
+                    catch (TaskCanceledException)
+                    {
+                        // A readiness request can time out while the API is initializing.
+                    }
 
-                    await Task.Delay(100);
+                    var remaining = startupDeadline - startupTimer.Elapsed;
+                    if (remaining > TimeSpan.Zero)
+                        await Task.Delay(remaining < TimeSpan.FromMilliseconds(100)
+                            ? remaining
+                            : TimeSpan.FromMilliseconds(100));
                 }
 
-                throw new TimeoutException("The Lab 6 API did not become ready within 15 seconds.");
+                var exitDetails = process.HasExited
+                    ? $" The process exited with code {process.ExitCode}."
+                    : string.Empty;
+                throw new TimeoutException(
+                    $"The Lab 6 API did not become ready within {startupDeadline}.{exitDetails} " +
+                    GetStartupDiagnostics());
             }
             catch
             {

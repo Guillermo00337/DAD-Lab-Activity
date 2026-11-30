@@ -1,0 +1,149 @@
+﻿**********************
+Windows PowerShell transcript start
+Start time: 20261130230151
+Username: DESKTOP-RVO20AE\Guillermo
+RunAs User: DESKTOP-RVO20AE\Guillermo
+Configuration Name: 
+Machine: DESKTOP-RVO20AE (Microsoft Windows NT 10.0.26300.0)
+Host Application: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe
+Process ID: 5964
+PSVersion: 5.1.26100.9818
+PSEdition: Desktop
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.26100.9818
+BuildVersion: 10.0.26100.9818
+CLRVersion: 4.0.30319.42000
+WSManStackVersion: 3.0
+PSRemotingProtocolVersion: 2.3
+SerializationVersion: 1.1.0.1
+**********************
+Transcript started, output file is .\docs\evidence\MA6-02-http-only-source-inspection.txt
+PS C:\Users\Guillermo\Downloads\Act 1 DAD\EquipmentBorrowing> "HTTP client registration:"
+HTTP client registration:
+PS C:\Users\Guillermo\Downloads\Act 1 DAD\EquipmentBorrowing> Select-String .\src\EquipmentBorrowing.Desktop\App.axaml.cs `
+    -Pattern "BorrowingApiClient|BaseAddress|AddHttpClient"
+
+src\EquipmentBorrowing.Desktop\App.axaml.cs:62:            BaseAddress = new Uri("http://localhost:5080/")
+src\EquipmentBorrowing.Desktop\App.axaml.cs:64:        services.AddSingleton<BorrowingApiClient>();
+
+
+PS C:\Users\Guillermo\Downloads\Act 1 DAD\EquipmentBorrowing> "Desktop project references:"
+Desktop project references:
+PS C:\Users\Guillermo\Downloads\Act 1 DAD\EquipmentBorrowing> Select-String .\src\EquipmentBorrowing.Desktop\EquipmentBorrowing.Desktop.csproj `
+    -Pattern "ProjectReference|PackageReference"
+
+src\EquipmentBorrowing.Desktop\EquipmentBorrowing.Desktop.csproj:14:    <PackageReference Include="Avalonia"
+Version="11.*" />
+src\EquipmentBorrowing.Desktop\EquipmentBorrowing.Desktop.csproj:15:    <PackageReference Include="Avalonia.Desktop"
+Version="11.*" />
+src\EquipmentBorrowing.Desktop\EquipmentBorrowing.Desktop.csproj:16:    <PackageReference
+Include="Avalonia.Fonts.Inter" Version="11.*" />
+src\EquipmentBorrowing.Desktop\EquipmentBorrowing.Desktop.csproj:17:    <PackageReference
+Include="Avalonia.Themes.Fluent" Version="11.*" />
+src\EquipmentBorrowing.Desktop\EquipmentBorrowing.Desktop.csproj:18:    <PackageReference
+Include="CommunityToolkit.Mvvm" Version="8.*" />
+src\EquipmentBorrowing.Desktop\EquipmentBorrowing.Desktop.csproj:19:    <PackageReference
+Include="Microsoft.Extensions.DependencyInjection" Version="10.*" />
+src\EquipmentBorrowing.Desktop\EquipmentBorrowing.Desktop.csproj:23:    <ProjectReference
+Include="..\EquipmentBorrowing.Application\EquipmentBorrowing.Application.csproj" />
+src\EquipmentBorrowing.Desktop\EquipmentBorrowing.Desktop.csproj:24:    <ProjectReference
+Include="..\EquipmentBorrowing.Domain\EquipmentBorrowing.Domain.csproj" />
+
+
+PS C:\Users\Guillermo\Downloads\Act 1 DAD\EquipmentBorrowing> "Direct database access references (no matches expected):"
+Direct database access references (no matches expected):
+PS C:\Users\Guillermo\Downloads\Act 1 DAD\EquipmentBorrowing> rg -n "DbContext|UseNpgsql|Npgsql|EquipmentBorrowing.Infrastructure" `
+    .\src\EquipmentBorrowing.Desktop
+rg : The term 'rg' is not recognized as the name of a cmdlet, function, script file, or operable program. Check the 
+spelling of the name, or if a path was included, verify that the path is correct and try again.
+At line:1 char:1
++ rg -n "DbContext|UseNpgsql|Npgsql|EquipmentBorrowing.Infrastructure"  ...
++ ~~
+    + CategoryInfo          : ObjectNotFound: (rg:String) [], CommandNotFoundException
+    + FullyQualifiedErrorId : CommandNotFoundException
+rg : The term 'rg' is not recognized as the name of a cmdlet, function, script file, or operable program. Check the
+spelling of the name, or if a path was included, verify that the path is correct and try again.
+At line:1 char:1
++ rg -n "DbContext|UseNpgsql|Npgsql|EquipmentBorrowing.Infrastructure"  ...
++ ~~
+    + CategoryInfo          : ObjectNotFound: (rg:String) [], CommandNotFoundException
+    + FullyQualifiedErrorId : CommandNotFoundException
+
+PS C:\Users\Guillermo\Downloads\Act 1 DAD\EquipmentBorrowing> Stop-Transcript
+**********************
+Windows PowerShell transcript end
+End time: 20261130230154
+**********************
+**********************
+Windows PowerShell transcript start
+Start time: 20261130230251
+Username: DESKTOP-RVO20AE\Guillermo
+RunAs User: DESKTOP-RVO20AE\Guillermo
+Configuration Name: 
+Machine: DESKTOP-RVO20AE (Microsoft Windows NT 10.0.26300.0)
+Host Application: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe
+Process ID: 5964
+PSVersion: 5.1.26100.9818
+PSEdition: Desktop
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.26100.9818
+BuildVersion: 10.0.26100.9818
+CLRVersion: 4.0.30319.42000
+WSManStackVersion: 3.0
+PSRemotingProtocolVersion: 2.3
+SerializationVersion: 1.1.0.1
+**********************
+Transcript started, output file is .\docs\evidence\MA6-02-http-only-source-inspection.txt
+PS C:\Users\Guillermo\Downloads\Act 1 DAD\EquipmentBorrowing> $hits = Get-ChildItem .\src\EquipmentBorrowing.Desktop -Recurse -File |
+    Select-String -Pattern "DbContext|UseNpgsql|Npgsql|EquipmentBorrowing.Infrastructure"
+PS C:\Users\Guillermo\Downloads\Act 1 DAD\EquipmentBorrowing> if ($hits) {
+    $hits | Format-Table Path, LineNumber, Line -AutoSize
+} else {
+    "No direct database access references found in the desktop project."
+}
+
+Path
+----
+C:\Users\Guillermo\Downloads\Act 1 DAD\EquipmentBorrowing\src\EquipmentBorrowing.Desktop\bin\Debug\net10.0\Microsoft...
+
+
+PS C:\Users\Guillermo\Downloads\Act 1 DAD\EquipmentBorrowing> Stop-Transcript
+**********************
+Windows PowerShell transcript end
+End time: 20261130230312
+**********************
+**********************
+Windows PowerShell transcript start
+Start time: 20261130230336
+Username: DESKTOP-RVO20AE\Guillermo
+RunAs User: DESKTOP-RVO20AE\Guillermo
+Configuration Name: 
+Machine: DESKTOP-RVO20AE (Microsoft Windows NT 10.0.26300.0)
+Host Application: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe
+Process ID: 5964
+PSVersion: 5.1.26100.9818
+PSEdition: Desktop
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.26100.9818
+BuildVersion: 10.0.26100.9818
+CLRVersion: 4.0.30319.42000
+WSManStackVersion: 3.0
+PSRemotingProtocolVersion: 2.3
+SerializationVersion: 1.1.0.1
+**********************
+Transcript started, output file is .\docs\evidence\MA6-02-http-only-source-inspection.txt
+PS C:\Users\Guillermo\Downloads\Act 1 DAD\EquipmentBorrowing> $sourceFiles = Get-ChildItem .\src\EquipmentBorrowing.Desktop -Recurse -File |
+    Where-Object {
+        $_.Extension -in ".cs", ".csproj", ".axaml", ".props", ".targets" -and
+        $_.FullName -notmatch '[\\/](bin|obj)[\\/]'
+    }
+PS C:\Users\Guillermo\Downloads\Act 1 DAD\EquipmentBorrowing> $hits = $sourceFiles |
+    Select-String -Pattern "DbContext|UseNpgsql|Npgsql|EquipmentBorrowing.Infrastructure"
+PS C:\Users\Guillermo\Downloads\Act 1 DAD\EquipmentBorrowing> if ($hits) {
+    $hits | Format-Table Path, LineNumber, Line -AutoSize
+} else {
+    "No direct database access references found in desktop source or project files."
+}
+No direct database access references found in desktop source or project files.
+PS C:\Users\Guillermo\Downloads\Act 1 DAD\EquipmentBorrowing> Stop-Transcript
+**********************
+Windows PowerShell transcript end
+End time: 20261130230338
+**********************
