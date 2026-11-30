@@ -81,4 +81,54 @@ public sealed class Lab6FoundationTests(Lab6ApiFixture fixture)
         Assert.Equal(7, persistedEquipment.Count);
         Assert.All(persistedEquipment, equipment => Assert.False(equipment.IsAvailable));
     }
+
+    [Fact]
+    public async Task TC6_U03_SingleBorrowing()
+    {
+        await fixture.ResetAsync();
+
+        int studentId = fixture.StudentIds["ST-400"];
+        int equipmentId = fixture.EquipmentIds["EQ-002"];
+        var dueDate = Lab6ApiFixture.D.AddDays(2);
+
+        var createResponse = await fixture.Client.PostAsJsonAsync(
+            "/api/v1/borrowings",
+            new CreateBorrowingRequest
+            {
+                StudentId = studentId,
+                EquipmentId = equipmentId,
+                ExpectedReturnDate = dueDate
+            });
+
+        Assert.Equal(HttpStatusCode.Created, createResponse.StatusCode);
+        var created = await createResponse.Content.ReadFromJsonAsync<BorrowingResponse>();
+        Assert.NotNull(created);
+        Assert.Equal(studentId, created.StudentId);
+        Assert.Equal(equipmentId, created.EquipmentId);
+        Assert.Equal(Lab6ApiFixture.D, created.BorrowedDate);
+        Assert.Equal(dueDate, created.ExpectedReturnDate);
+        Assert.Equal("Active", created.Status);
+        Assert.Null(created.ReturnedDate);
+
+        Assert.NotNull(createResponse.Headers.Location);
+        var locationResponse = await fixture.Client.GetAsync(createResponse.Headers.Location);
+        Assert.Equal(HttpStatusCode.OK, locationResponse.StatusCode);
+        var fromLocation = await locationResponse.Content.ReadFromJsonAsync<BorrowingResponse>();
+        Assert.Equal(created, fromLocation);
+
+        await using var freshDb = await fixture.ContextFactory.CreateDbContextAsync();
+        var persistedBorrowings = await freshDb.Borrowings.AsNoTracking()
+            .Where(x => x.StudentId == studentId && x.EquipmentId == equipmentId)
+            .ToListAsync();
+        var persistedBorrowing = Assert.Single(persistedBorrowings);
+        Assert.Equal(created.Id, persistedBorrowing.Id);
+        Assert.Equal(Lab6ApiFixture.D, persistedBorrowing.DateBorrowed);
+        Assert.Equal(dueDate, persistedBorrowing.ExpectedReturnDate);
+        Assert.Equal(EquipmentBorrowing.Domain.BorrowingStatus.Active, persistedBorrowing.Status);
+        Assert.Null(persistedBorrowing.DateReturned);
+
+        var persistedEquipment = await freshDb.Equipment.AsNoTracking()
+            .SingleAsync(x => x.Id == equipmentId);
+        Assert.False(persistedEquipment.IsAvailable);
+    }
 }
