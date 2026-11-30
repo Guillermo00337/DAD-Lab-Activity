@@ -717,4 +717,122 @@ public sealed class Lab6FoundationTests(Lab6ApiFixture fixture)
             persistedBorrowings.Select(x =>
                 (x.Id, x.StudentId, x.EquipmentId, x.DateBorrowed, x.ExpectedReturnDate, x.DateReturned, x.Status)).ToArray());
     }
+
+    [Fact]
+    public async Task TC6_U14_EligibilityTransitions()
+    {
+        await fixture.ResetAsync();
+
+        int studentId = fixture.StudentIds["ST-100"];
+        int e1Id = fixture.EquipmentIds["EQ-001"];
+        int e2Id = fixture.EquipmentIds["EQ-002"];
+        int originalBorrowingId = fixture.BorrowingIds[$"{studentId}:{e1Id}"];
+        var dueDate = Lab6ApiFixture.D.AddDays(2);
+
+        var restrictResponse = await fixture.Client.PatchAsJsonAsync(
+            $"/api/v1/students/{studentId}/eligibility",
+            new SetEligibilityRequest { IsEligible = false });
+        Assert.Equal(HttpStatusCode.OK, restrictResponse.StatusCode);
+        var restrictedStudent = await restrictResponse.Content.ReadFromJsonAsync<StudentResponse>();
+        Assert.NotNull(restrictedStudent);
+        Assert.Equal(studentId, restrictedStudent.Id);
+        Assert.False(restrictedStudent.IsEligible);
+
+        var blockedCheckoutResponse = await fixture.Client.PostAsJsonAsync(
+            "/api/v1/borrowings",
+            new CreateBorrowingRequest
+            {
+                StudentId = studentId,
+                EquipmentId = e2Id,
+                ExpectedReturnDate = dueDate
+            });
+        Assert.Equal(HttpStatusCode.Conflict, blockedCheckoutResponse.StatusCode);
+
+        await using (var failedCheckoutDb = await fixture.ContextFactory.CreateDbContextAsync())
+        {
+            var s1Borrowings = await failedCheckoutDb.Borrowings.AsNoTracking()
+                .Where(x => x.StudentId == studentId)
+                .ToListAsync();
+            Assert.Equal(2, s1Borrowings.Count);
+            Assert.DoesNotContain(s1Borrowings, x => x.EquipmentId == e2Id);
+            var e2 = await failedCheckoutDb.Equipment.AsNoTracking().SingleAsync(x => x.Id == e2Id);
+            Assert.True(e2.IsAvailable);
+            var student = await failedCheckoutDb.Students.AsNoTracking().SingleAsync(x => x.Id == studentId);
+            Assert.False(student.IsAllowedToBorrow);
+            Assert.Contains(s1Borrowings, x =>
+                x.Id == originalBorrowingId &&
+                x.EquipmentId == e1Id &&
+                x.Status == EquipmentBorrowing.Domain.BorrowingStatus.Active);
+        }
+
+        var returnResponse = await fixture.Client.PostAsJsonAsync(
+            $"/api/v1/borrowings/{originalBorrowingId}/return",
+            new EmptyJsonObject());
+        Assert.Equal(HttpStatusCode.OK, returnResponse.StatusCode);
+        var returnedBorrowing = await returnResponse.Content.ReadFromJsonAsync<BorrowingResponse>();
+        Assert.NotNull(returnedBorrowing);
+        Assert.Equal(originalBorrowingId, returnedBorrowing.Id);
+        Assert.Equal(studentId, returnedBorrowing.StudentId);
+        Assert.Equal(e1Id, returnedBorrowing.EquipmentId);
+        Assert.Equal(Lab6ApiFixture.D, returnedBorrowing.ReturnedDate);
+        Assert.Equal("Returned", returnedBorrowing.Status);
+
+        var permitResponse = await fixture.Client.PatchAsJsonAsync(
+            $"/api/v1/students/{studentId}/eligibility",
+            new SetEligibilityRequest { IsEligible = true });
+        Assert.Equal(HttpStatusCode.OK, permitResponse.StatusCode);
+        var eligibleStudent = await permitResponse.Content.ReadFromJsonAsync<StudentResponse>();
+        Assert.NotNull(eligibleStudent);
+        Assert.Equal(studentId, eligibleStudent.Id);
+        Assert.True(eligibleStudent.IsEligible);
+
+        var checkoutResponse = await fixture.Client.PostAsJsonAsync(
+            "/api/v1/borrowings",
+            new CreateBorrowingRequest
+            {
+                StudentId = studentId,
+                EquipmentId = e2Id,
+                ExpectedReturnDate = dueDate
+            });
+        Assert.Equal(HttpStatusCode.Created, checkoutResponse.StatusCode);
+        var newBorrowing = await checkoutResponse.Content.ReadFromJsonAsync<BorrowingResponse>();
+        Assert.NotNull(newBorrowing);
+        Assert.True(newBorrowing.Id > 0);
+        Assert.NotEqual(originalBorrowingId, newBorrowing.Id);
+        Assert.Equal(studentId, newBorrowing.StudentId);
+        Assert.Equal(e2Id, newBorrowing.EquipmentId);
+        Assert.Equal(Lab6ApiFixture.D, newBorrowing.BorrowedDate);
+        Assert.Equal(dueDate, newBorrowing.ExpectedReturnDate);
+        Assert.Equal("Active", newBorrowing.Status);
+        Assert.Null(newBorrowing.ReturnedDate);
+
+        await using var freshDb = await fixture.ContextFactory.CreateDbContextAsync();
+        var persistedStudent = await freshDb.Students.AsNoTracking()
+            .SingleAsync(x => x.Id == studentId);
+        Assert.True(persistedStudent.IsAllowedToBorrow);
+
+        var persistedS1Borrowings = await freshDb.Borrowings.AsNoTracking()
+            .Where(x => x.StudentId == studentId)
+            .ToListAsync();
+        Assert.Equal(3, persistedS1Borrowings.Count);
+        Assert.Contains(persistedS1Borrowings, x =>
+            x.Id == originalBorrowingId &&
+            x.EquipmentId == e1Id &&
+            x.DateBorrowed == Lab6ApiFixture.D.AddDays(-9) &&
+            x.ExpectedReturnDate == Lab6ApiFixture.D.AddDays(-1) &&
+            x.DateReturned == Lab6ApiFixture.D &&
+            x.Status == EquipmentBorrowing.Domain.BorrowingStatus.Returned);
+        Assert.Contains(persistedS1Borrowings, x =>
+            x.Id == newBorrowing.Id &&
+            x.EquipmentId == e2Id &&
+            x.DateBorrowed == Lab6ApiFixture.D &&
+            x.ExpectedReturnDate == dueDate &&
+            x.DateReturned is null &&
+            x.Status == EquipmentBorrowing.Domain.BorrowingStatus.Active);
+
+        var persistedE1 = await freshDb.Equipment.AsNoTracking().SingleAsync(x => x.Id == e1Id);
+        var persistedE2 = await freshDb.Equipment.AsNoTracking().SingleAsync(x => x.Id == e2Id);
+        Assert.True(persistedE1.IsAvailable);
+        Assert.False(persistedE2.IsAvailable);
+    }
 }
