@@ -1484,4 +1484,164 @@ public sealed class Lab6FoundationTests(Lab6ApiFixture fixture)
         Assert.False((await freshDb.Equipment.AsNoTracking().SingleAsync(x => x.Id == e2Id)).IsAvailable);
         Assert.True((await freshDb.Equipment.AsNoTracking().SingleAsync(x => x.Id == e6Id)).IsAvailable);
     }
+
+    [Fact]
+    public async Task TC6_E06_OptionalAndProtectedFields()
+    {
+        await fixture.ResetAsync();
+
+        int s1Id = fixture.StudentIds["ST-100"];
+        int s2Id = fixture.StudentIds["ST-200"];
+        int e1Id = fixture.EquipmentIds["EQ-001"];
+        int e2Id = fixture.EquipmentIds["EQ-002"];
+
+        // Seed non-null optional values through HTTP so the test proves they can be cleared.
+        var setStudentContact = await fixture.Client.PutAsJsonAsync(
+            $"/api/v1/students/{s1Id}",
+            new UpdateStudentRequest
+            {
+                StudentNumber = "ST-100",
+                FullName = "Ada",
+                Contact = "ada.before@example.edu"
+            });
+        Assert.Equal(HttpStatusCode.OK, setStudentContact.StatusCode);
+
+        var setEquipmentDescription = await fixture.Client.PutAsJsonAsync(
+            $"/api/v1/equipment/{e1Id}",
+            new UpdateEquipmentRequest
+            {
+                EquipmentCode = "EQ-001",
+                Name = "Camera",
+                Description = "Camera description before clearing"
+            });
+        Assert.Equal(HttpStatusCode.OK, setEquipmentDescription.StatusCode);
+
+        var clearStudentContact = await fixture.Client.PutAsJsonAsync(
+            $"/api/v1/students/{s1Id}",
+            new UpdateStudentRequest
+            {
+                StudentNumber = "ST-100",
+                FullName = "Ada",
+                Contact = null
+            });
+        Assert.Equal(HttpStatusCode.OK, clearStudentContact.StatusCode);
+        var clearedStudent = await clearStudentContact.Content.ReadFromJsonAsync<StudentResponse>();
+        Assert.NotNull(clearedStudent);
+        Assert.Null(clearedStudent.Contact);
+
+        var clearEquipmentDescription = await fixture.Client.PutAsJsonAsync(
+            $"/api/v1/equipment/{e1Id}",
+            new UpdateEquipmentRequest
+            {
+                EquipmentCode = "EQ-001",
+                Name = "Camera",
+                Description = null
+            });
+        Assert.Equal(HttpStatusCode.OK, clearEquipmentDescription.StatusCode);
+        var clearedEquipment = await clearEquipmentDescription.Content.ReadFromJsonAsync<EquipmentResponse>();
+        Assert.NotNull(clearedEquipment);
+        Assert.Null(clearedEquipment.Description);
+        Assert.False(clearedEquipment.IsAvailable);
+
+        var blankStudentRequired = await fixture.Client.PutAsJsonAsync(
+            $"/api/v1/students/{s1Id}",
+            new UpdateStudentRequest
+            {
+                StudentNumber = "ST-100",
+                FullName = " ",
+                Contact = null
+            });
+        Assert.Equal(HttpStatusCode.BadRequest, blankStudentRequired.StatusCode);
+        Assert.Equal("validation_error",
+            (await blankStudentRequired.Content.ReadFromJsonAsync<ApiError>())?.Code);
+
+        var blankEquipmentRequired = await fixture.Client.PutAsJsonAsync(
+            $"/api/v1/equipment/{e1Id}",
+            new UpdateEquipmentRequest
+            {
+                EquipmentCode = "EQ-001",
+                Name = " ",
+                Description = null
+            });
+        Assert.Equal(HttpStatusCode.BadRequest, blankEquipmentRequired.StatusCode);
+        Assert.Equal("validation_error",
+            (await blankEquipmentRequired.Content.ReadFromJsonAsync<ApiError>())?.Code);
+
+        var duplicateStudent = await fixture.Client.PutAsJsonAsync(
+            $"/api/v1/students/{s1Id}",
+            new UpdateStudentRequest
+            {
+                StudentNumber = "ST-200",
+                FullName = "Ada",
+                Contact = null
+            });
+        Assert.Equal(HttpStatusCode.Conflict, duplicateStudent.StatusCode);
+        Assert.Equal("duplicate", (await duplicateStudent.Content.ReadFromJsonAsync<ApiError>())?.Code);
+
+        var duplicateEquipment = await fixture.Client.PutAsJsonAsync(
+            $"/api/v1/equipment/{e1Id}",
+            new UpdateEquipmentRequest
+            {
+                EquipmentCode = "EQ-002",
+                Name = "Camera",
+                Description = null
+            });
+        Assert.Equal(HttpStatusCode.Conflict, duplicateEquipment.StatusCode);
+        Assert.Equal("duplicate", (await duplicateEquipment.Content.ReadFromJsonAsync<ApiError>())?.Code);
+
+        var protectedAvailability = await fixture.Client.PutAsJsonAsync(
+            $"/api/v1/equipment/{e1Id}",
+            new
+            {
+                EquipmentCode = "EQ-001",
+                Name = "Camera",
+                Description = (string?)null,
+                IsAvailable = true
+            });
+        Assert.Equal(HttpStatusCode.BadRequest, protectedAvailability.StatusCode);
+        Assert.Equal("validation_error",
+            (await protectedAvailability.Content.ReadFromJsonAsync<ApiError>())?.Code);
+
+        await using var freshDb = await fixture.ContextFactory.CreateDbContextAsync();
+        Assert.Equal(4, await freshDb.Students.CountAsync());
+        Assert.Equal(7, await freshDb.Equipment.CountAsync());
+        Assert.Equal(4, await freshDb.Borrowings.CountAsync());
+
+        var persistedStudent = await freshDb.Students.AsNoTracking().SingleAsync(x => x.Id == s1Id);
+        Assert.Equal("ST-100", persistedStudent.StudentNumber);
+        Assert.Equal("Ada", persistedStudent.FullName);
+        Assert.Null(persistedStudent.ContactInformation);
+        Assert.True(persistedStudent.IsAllowedToBorrow);
+        Assert.Equal(1, await freshDb.Students.CountAsync(x => x.StudentNumber == "ST-100"));
+        Assert.Equal("ST-200", (await freshDb.Students.AsNoTracking()
+            .SingleAsync(x => x.Id == s2Id)).StudentNumber);
+
+        var persistedEquipment = await freshDb.Equipment.AsNoTracking().SingleAsync(x => x.Id == e1Id);
+        Assert.Equal("EQ-001", persistedEquipment.AssetTag);
+        Assert.Equal("Camera", persistedEquipment.Name);
+        Assert.Null(persistedEquipment.Description);
+        Assert.False(persistedEquipment.IsAvailable);
+        Assert.Equal(1, await freshDb.Equipment.CountAsync(x => x.AssetTag == "EQ-001"));
+        Assert.Equal("EQ-002", (await freshDb.Equipment.AsNoTracking()
+            .SingleAsync(x => x.Id == e2Id)).AssetTag);
+
+        var activeE1 = await freshDb.Borrowings.AsNoTracking()
+            .SingleAsync(x => x.Id == fixture.BorrowingIds[$"{s1Id}:{e1Id}"]);
+        Assert.Equal(s1Id, activeE1.StudentId);
+        Assert.Equal(e1Id, activeE1.EquipmentId);
+        Assert.Equal(Lab6ApiFixture.D.AddDays(-9), activeE1.DateBorrowed);
+        Assert.Equal(Lab6ApiFixture.D.AddDays(-1), activeE1.ExpectedReturnDate);
+        Assert.Null(activeE1.DateReturned);
+        Assert.Equal(EquipmentBorrowing.Domain.BorrowingStatus.Active, activeE1.Status);
+
+        int e3Id = fixture.EquipmentIds["EQ-003"];
+        var returnedE3 = await freshDb.Borrowings.AsNoTracking()
+            .SingleAsync(x => x.Id == fixture.BorrowingIds[$"{s1Id}:{e3Id}"]);
+        Assert.Equal(s1Id, returnedE3.StudentId);
+        Assert.Equal(e3Id, returnedE3.EquipmentId);
+        Assert.Equal(Lab6ApiFixture.D.AddDays(-8), returnedE3.DateBorrowed);
+        Assert.Equal(Lab6ApiFixture.D.AddDays(2), returnedE3.ExpectedReturnDate);
+        Assert.Equal(Lab6ApiFixture.D.AddDays(-2), returnedE3.DateReturned);
+        Assert.Equal(EquipmentBorrowing.Domain.BorrowingStatus.Returned, returnedE3.Status);
+    }
 }
