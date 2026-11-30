@@ -961,4 +961,110 @@ public sealed class Lab6FoundationTests(Lab6ApiFixture fixture)
         Assert.Null(persistedBorrowing.DateReturned);
         Assert.Equal(EquipmentBorrowing.Domain.BorrowingStatus.Active, persistedBorrowing.Status);
     }
+
+    [Fact]
+    public async Task TC6_E01_NormalizedUniqueness()
+    {
+        await fixture.ResetAsync();
+
+        int s1Id = fixture.StudentIds["ST-100"];
+        int s2Id = fixture.StudentIds["ST-200"];
+        int e1Id = fixture.EquipmentIds["EQ-001"];
+        int e2Id = fixture.EquipmentIds["EQ-002"];
+
+        var createStudentDuplicate = await fixture.Client.PostAsJsonAsync(
+            "/api/v1/students",
+            new CreateStudentRequest
+            {
+                StudentNumber = "  st-100  ",
+                FullName = "Duplicate Student",
+                Contact = "duplicate.student@example.edu"
+            });
+        Assert.Equal(HttpStatusCode.Conflict, createStudentDuplicate.StatusCode);
+
+        var updateStudentDuplicate = await fixture.Client.PutAsJsonAsync(
+            $"/api/v1/students/{s2Id}",
+            new UpdateStudentRequest
+            {
+                StudentNumber = " ST-100 ",
+                FullName = "Ben Updated",
+                Contact = "ben.updated@example.edu"
+            });
+        Assert.Equal(HttpStatusCode.Conflict, updateStudentDuplicate.StatusCode);
+
+        var createEquipmentDuplicate = await fixture.Client.PostAsJsonAsync(
+            "/api/v1/equipment",
+            new CreateEquipmentRequest
+            {
+                EquipmentCode = " eq-001 ",
+                Name = "Duplicate Camera",
+                Description = "Duplicate asset tag"
+            });
+        Assert.Equal(HttpStatusCode.Conflict, createEquipmentDuplicate.StatusCode);
+
+        var updateEquipmentDuplicate = await fixture.Client.PutAsJsonAsync(
+            $"/api/v1/equipment/{e2Id}",
+            new UpdateEquipmentRequest
+            {
+                EquipmentCode = " EQ-001 ",
+                Name = "Updated Laptop",
+                Description = "Must retain its original asset code"
+            });
+        Assert.Equal(HttpStatusCode.Conflict, updateEquipmentDuplicate.StatusCode);
+
+        string duplicateStudentNumber = "  St-100 ";
+        await using (var directStudentDb = await fixture.ContextFactory.CreateDbContextAsync())
+        {
+            var violation = await Assert.ThrowsAsync<Npgsql.PostgresException>(async () =>
+                await directStudentDb.Database.ExecuteSqlInterpolatedAsync(
+                    $"INSERT INTO \"Students\" (\"StudentNumber\", \"FullName\", \"IsAllowedToBorrow\") VALUES ({duplicateStudentNumber}, {"Direct SQL duplicate"}, {true})"));
+            Assert.Equal(Npgsql.PostgresErrorCodes.UniqueViolation, violation.SqlState);
+            Assert.Equal("UX_Students_StudentNumber_Normalized", violation.ConstraintName);
+        }
+
+        string duplicateEquipmentCode = " eq-001  ";
+        await using (var directEquipmentDb = await fixture.ContextFactory.CreateDbContextAsync())
+        {
+            var violation = await Assert.ThrowsAsync<Npgsql.PostgresException>(async () =>
+                await directEquipmentDb.Database.ExecuteSqlInterpolatedAsync(
+                    $"INSERT INTO \"Equipment\" (\"AssetTag\", \"Name\", \"IsAvailable\") VALUES ({duplicateEquipmentCode}, {"Direct SQL duplicate"}, {true})"));
+            Assert.Equal(Npgsql.PostgresErrorCodes.UniqueViolation, violation.SqlState);
+            Assert.Equal("UX_Equipment_AssetTag_Normalized", violation.ConstraintName);
+        }
+
+        await using var freshDb = await fixture.ContextFactory.CreateDbContextAsync();
+        Assert.Equal(4, await freshDb.Students.CountAsync());
+        Assert.Equal(7, await freshDb.Equipment.CountAsync());
+        Assert.Equal(4, await freshDb.Borrowings.CountAsync());
+
+        var studentNumbers = await freshDb.Students.AsNoTracking()
+            .Select(x => x.StudentNumber)
+            .ToListAsync();
+        Assert.Single(studentNumbers,
+            x => string.Equals(x.Trim(), "ST-100", StringComparison.OrdinalIgnoreCase));
+
+        var equipmentCodes = await freshDb.Equipment.AsNoTracking()
+            .Select(x => x.AssetTag)
+            .ToListAsync();
+        Assert.Single(equipmentCodes,
+            x => string.Equals(x.Trim(), "EQ-001", StringComparison.OrdinalIgnoreCase));
+
+        var s1 = await freshDb.Students.AsNoTracking().SingleAsync(x => x.Id == s1Id);
+        var s2 = await freshDb.Students.AsNoTracking().SingleAsync(x => x.Id == s2Id);
+        Assert.Equal("ST-100", s1.StudentNumber);
+        Assert.Equal("Ada", s1.FullName);
+        Assert.True(s1.IsAllowedToBorrow);
+        Assert.Equal("ST-200", s2.StudentNumber);
+        Assert.Equal("Ben", s2.FullName);
+        Assert.False(s2.IsAllowedToBorrow);
+
+        var e1 = await freshDb.Equipment.AsNoTracking().SingleAsync(x => x.Id == e1Id);
+        var e2 = await freshDb.Equipment.AsNoTracking().SingleAsync(x => x.Id == e2Id);
+        Assert.Equal("EQ-001", e1.AssetTag);
+        Assert.Equal("Camera", e1.Name);
+        Assert.False(e1.IsAvailable);
+        Assert.Equal("EQ-002", e2.AssetTag);
+        Assert.Equal("Laptop", e2.Name);
+        Assert.True(e2.IsAvailable);
+    }
 }
