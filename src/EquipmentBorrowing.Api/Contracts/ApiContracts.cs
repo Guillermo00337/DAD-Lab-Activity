@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 
 namespace EquipmentBorrowing.Api.Contracts;
 
@@ -57,6 +58,7 @@ public sealed class CreateEquipmentRequest
     public string? Description { get; init; }
 }
 
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed class UpdateEquipmentRequest
 {
     [Required] public string? EquipmentCode { get; init; }

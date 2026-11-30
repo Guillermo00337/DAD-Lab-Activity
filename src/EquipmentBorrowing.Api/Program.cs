@@ -9,6 +9,17 @@ using Microsoft.AspNetCore.Mvc;
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddControllers();
+if (builder.Environment.IsEnvironment("Lab6Test"))
+{
+    string testDateValue = Environment.GetEnvironmentVariable("EQUIPMENT_BORROWING_TEST_DATE")
+        ?? throw new InvalidOperationException("Lab6Test requires EQUIPMENT_BORROWING_TEST_DATE.");
+    DateOnly testDate = DateOnly.ParseExact(testDateValue, "yyyy-MM-dd");
+    builder.Services.AddSingleton<TimeProvider>(new ApiFixedDateTimeProvider(testDate));
+}
+else
+{
+    builder.Services.AddSingleton<TimeProvider>(TimeProvider.System);
+}
 builder.Services.Configure<ApiBehaviorOptions>(options =>
 {
     options.InvalidModelStateResponseFactory = context =>
@@ -69,3 +80,12 @@ app.MapControllers();
 app.Run();
 
 public partial class Program;
+
+internal sealed class ApiFixedDateTimeProvider(DateOnly date) : TimeProvider
+{
+    private readonly DateTimeOffset _now = new(
+        date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc));
+
+    public override DateTimeOffset GetUtcNow() => _now;
+    public override TimeZoneInfo LocalTimeZone => TimeZoneInfo.Utc;
+}

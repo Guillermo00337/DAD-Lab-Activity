@@ -1,8 +1,15 @@
 # Campus Equipment Borrowing System
 
-> **Current version: Laboratory Activity 5 - ASP.NET Core API and Avalonia client**
+> **Current version: Laboratory Activity 6 - API and PostgreSQL verification**
 >
 > The Avalonia desktop application communicates with the ASP.NET Core API over HTTP. The API uses application services, repository interfaces, EF Core, and Npgsql to access PostgreSQL. The desktop project does not access the database directly.
+>
+> **Activity 6 verification documents:**
+> 1. [Lab 6 test setup](tests/EquipmentBorrowing.Tests/LAB6_TEST_SETUP.md)
+> 2. [Automated and manual traceability plus execution record](docs/ACTIVITY_6_TRACEABILITY_AND_VERIFICATION.md)
+> 3. [Manual acceptance checklist and evidence index](docs/ACTIVITY_6_MANUAL_ACCEPTANCE.md)
+>
+> Activity 5 documents below are retained as the prior submission record. See the Activity 6 documents for the current lab verification status.
 >
 > **Activity 5 documents:**
 > 1. [Setup guide](docs/ACTIVITY_5_SETUP.md)

@@ -1,0 +1,12 @@
+MA6-02 — Independent API observations
+
+- The API ran without the desktop.
+- OpenAPI student operations listed: GET — 200; POST — 201, 400, 409, 500.
+- An independent POST created student number ST-500 and returned HTTP 201.
+- The recorded evidence does not include the raw request body or response body/Location header; those details are not reconstructed here.
+
+Related evidence:
+
+- MA6-02-database-readback.png — pgAdmin showed one persisted ST-500 row with ID 2186.
+- MA6-02-desktop-refreshed.png — the desktop displayed ST-500.
+- MA6-02-http-only-source-inspection.txt — source inspection found no direct database access in desktop source or project files.

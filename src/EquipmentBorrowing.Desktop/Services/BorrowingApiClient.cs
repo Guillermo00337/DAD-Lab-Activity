@@ -31,20 +31,47 @@ public sealed class BorrowingApiClient(HttpClient http)
 
     public async Task<string> BorrowAsync(int studentId, int equipmentId, DateOnly expectedReturnDate)
     {
-        using var response = await http.PostAsJsonAsync("api/v1/borrowings",
-            new { studentId, equipmentId, expectedReturnDate });
+        HttpResponseMessage response;
+        try
+        {
+            response = await http.PostAsJsonAsync("api/v1/borrowings",
+                new { studentId, equipmentId, expectedReturnDate });
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode is null)
+        {
+            throw new HttpRequestException(
+                "The borrowing outcome is unknown because no HTTP response was received. Reconnect and refresh borrowing and equipment records before deciding whether to retry.",
+                ex);
+        }
 
-        await EnsureSuccessAsync(response);
+        using (response)
+        {
+            await EnsureSuccessAsync(response);
+        }
         return "Borrowing approved.";
     }
 
     public async Task<string> BorrowMultipleAsync(
         int studentId, IReadOnlyCollection<int> equipmentIds, DateOnly expectedReturnDate)
     {
-        using var response = await http.PostAsJsonAsync("api/v1/checkout-requests",
-            new { studentId, equipmentIds, expectedReturnDate });
+        HttpResponseMessage response;
+        try
+        {
+            response = await http.PostAsJsonAsync("api/v1/checkout-requests",
+                new { studentId, equipmentIds, expectedReturnDate });
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode is null)
+        {
+            throw new HttpRequestException(
+                "The checkout outcome is unknown because no HTTP response was received. Reconnect and refresh borrowing and equipment records before deciding whether to retry.",
+                ex);
+        }
 
-        await EnsureSuccessAsync(response);
+        using (response)
+        {
+            await EnsureSuccessAsync(response);
+        }
+
         return $"{equipmentIds.Count} items checked out successfully.";
     }
 

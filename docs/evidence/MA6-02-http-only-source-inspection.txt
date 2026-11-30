@@ -1,0 +1,5 @@
+MA6-02 — Desktop HTTP-only source inspection
+
+- `src/EquipmentBorrowing.Desktop/App.axaml.cs` sets the API base address to `http://localhost:5080/` and registers `BorrowingApiClient`.
+- `EquipmentBorrowing.Desktop.csproj` references `EquipmentBorrowing.Application` and `EquipmentBorrowing.Domain`; it does not reference `EquipmentBorrowing.Infrastructure`.
+- A source/config scan of the desktop project, excluding `bin` and `obj`, found no references to `DbContext`, `UseNpgsql`, `Npgsql`, or `EquipmentBorrowing.Infrastructure`.
