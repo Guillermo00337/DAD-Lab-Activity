@@ -835,4 +835,67 @@ public sealed class Lab6FoundationTests(Lab6ApiFixture fixture)
         Assert.True(persistedE1.IsAvailable);
         Assert.False(persistedE2.IsAvailable);
     }
+
+    [Fact]
+    public async Task TC6_U15_RegisterEquipment()
+    {
+        await fixture.ResetAsync();
+
+        const string equipmentCode = "EQ-008";
+        const string name = "Whiteboard";
+        const string description = "Mobile classroom whiteboard";
+
+        var createResponse = await fixture.Client.PostAsJsonAsync(
+            "/api/v1/equipment",
+            new CreateEquipmentRequest
+            {
+                EquipmentCode = equipmentCode,
+                Name = name,
+                Description = description
+            });
+
+        Assert.Equal(HttpStatusCode.Created, createResponse.StatusCode);
+        Assert.NotNull(createResponse.Headers.Location);
+        var created = await createResponse.Content.ReadFromJsonAsync<EquipmentResponse>();
+        Assert.NotNull(created);
+        Assert.True(created.Id > 0);
+        Assert.Equal(equipmentCode, created.EquipmentCode);
+        Assert.Equal(name, created.Name);
+        Assert.Equal(description, created.Description);
+        Assert.True(created.IsAvailable);
+
+        var locationResponse = await fixture.Client.GetAsync(createResponse.Headers.Location);
+        Assert.Equal(HttpStatusCode.OK, locationResponse.StatusCode);
+        var fromLocation = await locationResponse.Content.ReadFromJsonAsync<EquipmentResponse>();
+        Assert.Equal(created, fromLocation);
+
+        var duplicateResponse = await fixture.Client.PostAsJsonAsync(
+            "/api/v1/equipment",
+            new CreateEquipmentRequest
+            {
+                EquipmentCode = "EQ-001",
+                Name = "Duplicate Camera",
+                Description = "This duplicate must not be saved"
+            });
+        Assert.Equal(HttpStatusCode.Conflict, duplicateResponse.StatusCode);
+
+        await using var freshDb = await fixture.ContextFactory.CreateDbContextAsync();
+        Assert.Equal(8, await freshDb.Equipment.CountAsync());
+        var registeredMatches = await freshDb.Equipment.AsNoTracking()
+            .Where(x => x.AssetTag == equipmentCode)
+            .ToListAsync();
+        var persisted = Assert.Single(registeredMatches);
+        Assert.Equal(created.Id, persisted.Id);
+        Assert.Equal(name, persisted.Name);
+        Assert.Equal(description, persisted.Description);
+        Assert.True(persisted.IsAvailable);
+
+        var originalEquipment = await freshDb.Equipment.AsNoTracking()
+            .Where(x => x.AssetTag == "EQ-001")
+            .ToListAsync();
+        var original = Assert.Single(originalEquipment);
+        Assert.Equal("Camera", original.Name);
+        Assert.Null(original.Description);
+        Assert.False(original.IsAvailable);
+    }
 }
